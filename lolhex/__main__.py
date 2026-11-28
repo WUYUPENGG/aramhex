@@ -74,7 +74,7 @@ def _scan_image(engine, path: str, hero: str | None) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="lolhex", description="海克斯大乱斗助手")
+    ap = argparse.ArgumentParser(prog="lolhex", description="海斗帮手")
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--scan-image")
@@ -104,7 +104,7 @@ def main(argv=None) -> int:
         settings.save()
     from .logupload import apply_verbose
     apply_verbose(settings, cloud.get())  # 云控点名的临时详细日志（不截图）
-    logging.getLogger("lolhex").info("海克斯大乱斗助手 %s 启动；目录：%s；参数：%s", __version__,
+    logging.getLogger("lolhex").info("海斗帮手 %s 启动；目录：%s；参数：%s", __version__,
                                      app_home(), " ".join(sys.argv[1:]) or "（无）")
     from .diagnostics import runtime_context
     try:
@@ -127,7 +127,7 @@ def main(argv=None) -> int:
         enable_dpi_awareness()
         engine = Engine(settings)
         engine.start()
-        print("海克斯大乱斗助手已启动（无界面）。Ctrl+C 退出")
+        print("海斗帮手已启动（无界面）。Ctrl+C 退出")
         try:
             engine._stop.wait()
         except KeyboardInterrupt:

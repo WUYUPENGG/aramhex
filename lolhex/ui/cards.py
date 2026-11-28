@@ -11,17 +11,21 @@ import base64
 from functools import lru_cache
 from html import escape
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +36,16 @@ from . import theme
 from .herosearch import hero_completer
 
 RARITY_CN = {"prismatic": "棱彩", "gold": "黄金", "silver": "白银"}
+ROLE_FILTERS: tuple[tuple[str, str], ...] = (
+    ("all", "全部"),
+    ("mage", "法师"),
+    ("marksman", "射手"),
+    ("assassin", "刺客"),
+    ("fighter", "战士"),
+    ("tank", "坦克"),
+    ("support", "辅助"),
+)
+GRADE_COLORS = {"S": "#D97706", "A": "#16A34A", "B": "#2563EB", "C": "#6B7280", "D": "#DC2626"}
 
 # 敌方阵容一键体验预设（真实英雄 ID，便于对局外随时预览规则抗性推荐）
 ENEMY_PRESETS: tuple[tuple[str, list[str]], ...] = (
@@ -143,6 +157,136 @@ def spell_pixmap(icons, spell_id: str | None, icon_url: str | None = None, size:
     return _round_pixmap(pm, size, radius) if not pm.isNull() else QPixmap()
 
 
+@lru_cache(maxsize=24)
+def _augment_placeholder(rarity: str, size: int, radius: int) -> QPixmap:
+    """海克斯图标下载前或离线时的棱彩/黄金/白银精致六角徽章占位图。"""
+    palettes = {
+        "prismatic": (QColor("#7C3AED"), QColor("#06B6D4"), QColor("#F5D0FE")),
+        "gold": (QColor("#B45309"), QColor("#F59E0B"), QColor("#FEF3C7")),
+        "silver": (QColor("#475569"), QColor("#94A3B8"), QColor("#F1F5F9")),
+    }
+    c0, c1, star = palettes.get(rarity, palettes["silver"])
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    grad = QLinearGradient(0, 0, size, size)
+    grad.setColorAt(0.0, c0)
+    grad.setColorAt(1.0, c1)
+    path = QPainterPath()
+    path.addRoundedRect(1, 1, size - 2, size - 2, radius, radius)
+    p.fillPath(path, QBrush(grad))
+    p.setPen(QPen(star, 1.2))
+    cx, cy, r = size / 2.0, size / 2.0, size * 0.27
+    diamond = QPolygonF([
+        QPointF(cx, cy - r),
+        QPointF(cx + r, cy),
+        QPointF(cx, cy + r),
+        QPointF(cx - r, cy),
+    ])
+    p.setBrush(QBrush(star))
+    p.drawPolygon(diamond)
+    p.end()
+    return out
+
+
+@lru_cache(maxsize=1)
+def _bundled_augment_table() -> dict[str, str]:
+    import json
+    from pathlib import Path
+    p = Path(__file__).resolve().parent.parent / "data" / "augment_icons.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8")).get("icons") or {}
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@lru_cache(maxsize=512)
+def _bundled_augment_bytes(aug_id: str) -> bytes | None:
+    if not aug_id:
+        return None
+    b64 = _bundled_augment_table().get(str(aug_id))
+    if not b64:
+        return None
+    try:
+        return base64.b64decode(b64)
+    except (ValueError, TypeError):
+        return None
+
+
+def _colorize_augment_glyph(pm: QPixmap, rarity: str, size: int) -> QPixmap:
+    """将海克斯白底/浅色透明剪影着色为与游戏内一致的棱彩七彩虹光 / 耀金 / 亮银质感。"""
+    scaled = pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    colored = QPixmap(scaled.size())
+    colored.fill(Qt.transparent)
+    p = QPainter(colored)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.drawPixmap(0, 0, scaled)
+    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    grad = QLinearGradient(0, 0, scaled.width(), scaled.height())
+    if rarity == "prismatic":
+        # 还原游戏内棱彩海克斯的珍珠白→冰青→粉紫→淡金虹彩渐变
+        grad.setColorAt(0.00, QColor("#F8FAFF"))
+        grad.setColorAt(0.28, QColor("#7CE8FF"))
+        grad.setColorAt(0.62, QColor("#E08CFF"))
+        grad.setColorAt(0.85, QColor("#FFB4E6"))
+        grad.setColorAt(1.00, QColor("#FFE799"))
+    elif rarity == "gold":
+        # 还原游戏内黄金海克斯的亮金渐变
+        grad.setColorAt(0.00, QColor("#FFF7CC"))
+        grad.setColorAt(0.45, QColor("#F6C445"))
+        grad.setColorAt(1.00, QColor("#D08917"))
+    else:
+        # 还原游戏内白银海克斯的冷银白渐变
+        grad.setColorAt(0.00, QColor("#FFFFFF"))
+        grad.setColorAt(0.55, QColor("#CBD5E1"))
+        grad.setColorAt(1.00, QColor("#94A3B8"))
+    p.fillRect(colored.rect(), QBrush(grad))
+    p.end()
+    return colored
+
+
+def augment_pixmap(icons, aug_id: str | None, icon_url: str | None = None, rarity: str = "gold", size: int = 34, radius: int = 8) -> QPixmap:
+    """加载海克斯真实图标，按游戏内一致的「深黑曜石底 + 棱彩/黄金/白银发光图标与外框」绘制。"""
+    pm = QPixmap()
+    if aug_id:
+        raw = _bundled_augment_bytes(str(aug_id))
+        if raw:
+            pm.loadFromData(raw)
+    if pm.isNull() and aug_id and icons is not None:
+        path = icons.local("augment", str(aug_id), icon_url)
+        if path:
+            pm = QPixmap(path)
+    rar = rarity or "silver"
+    if not pm.isNull():
+        base = QPixmap(size, size)
+        base.fill(Qt.transparent)
+        # 与游戏内三选一卡片一致的深墨黑底板 + 稀有度亮边框
+        rim_map = {
+            "prismatic": (QColor("#0F131C"), QColor("#C084FC"), QColor("#67E8F9")),
+            "gold": (QColor("#14120C"), QColor("#F5C242"), QColor("#B46B0E")),
+            "silver": (QColor("#11161F"), QColor("#CBD5E1"), QColor("#64748B")),
+        }
+        bg_col, r0, r1 = rim_map.get(rar, rim_map["silver"])
+        p = QPainter(base)
+        p.setRenderHint(QPainter.Antialiasing)
+        clip = QPainterPath()
+        clip.addRoundedRect(0.5, 0.5, size - 1.0, size - 1.0, radius, radius)
+        p.fillPath(clip, QBrush(bg_col))
+        pad = max(3, size // 8)
+        glyph = _colorize_augment_glyph(pm, rar, size - pad * 2)
+        p.drawPixmap((size - glyph.width()) // 2, (size - glyph.height()) // 2, glyph)
+        rim_grad = QLinearGradient(0, 0, size, size)
+        rim_grad.setColorAt(0.0, r0)
+        rim_grad.setColorAt(1.0, r1)
+        p.setPen(QPen(QBrush(rim_grad), 1.6))
+        p.drawPath(clip)
+        p.end()
+        return base
+    return _augment_placeholder(rar, size, radius)
+
+
 def _icon_label(pm: QPixmap, size: int, fallback: str = "", tooltip: str = "") -> QLabel:
     lab = QLabel()
     lab.setFixedSize(size, size)
@@ -197,6 +341,8 @@ class BuildsBoard(QWidget):
     """
 
     hero_picked = Signal(str)
+    open_augments = Signal()
+    open_ranking = Signal()
 
     def __init__(self, engine, parent=None):
         super().__init__(parent)
@@ -460,8 +606,14 @@ class BuildsBoard(QWidget):
         if hasattr(self.engine, "search_heroes"):
             top = self.engine.search_heroes("", limit=8)
             if top:
-                sub = theme.mark(QLabel("当前版本高胜率热门英雄（点击立即进入详情）"), muted=True)
-                hl.addWidget(sub)
+                sub_row = QHBoxLayout()
+                sub_row.addWidget(theme.mark(QLabel("当前版本高胜率热门英雄（点击立即进入详情）"), muted=True))
+                sub_row.addStretch(1)
+                btn_all = theme.mark(QPushButton("查看全部 173 英雄排行 →"), pill=True)
+                btn_all.setCursor(Qt.PointingHandCursor)
+                btn_all.clicked.connect(self.open_ranking.emit)
+                sub_row.addWidget(btn_all)
+                hl.addLayout(sub_row)
                 grid = QGridLayout()
                 grid.setSpacing(8)
                 for idx, h in enumerate(top[:8]):
@@ -697,6 +849,55 @@ class BuildsBoard(QWidget):
             sl.addLayout(grid)
             self._hero_lay.addWidget(shop_card)
 
+        # ---- Row 3：本英雄推荐海克斯快捷预览卡（带真实图标与效果提示，一键进海克斯全榜） ----
+        augs = [a for a in (d.get("augments") or []) if a.get("delta") is not None and a.get("sample") != "low"]
+        augs.sort(key=lambda a: -float(a["delta"]))
+        if augs:
+            aug_card = _frame("card")
+            aug_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            al = QVBoxLayout(aug_card)
+            al.setContentsMargins(14, 12, 14, 12)
+            al.setSpacing(8)
+            ah = QHBoxLayout()
+            ah.setSpacing(8)
+            ah.addWidget(QLabel("<b style='font-size:14px'>推荐海克斯（悬停看效果说明）</b>"))
+            ah.addStretch(1)
+            btn_more_aug = theme.mark(QPushButton("查看完整海克斯榜 →"), pill=True)
+            btn_more_aug.setCursor(Qt.PointingHandCursor)
+            btn_more_aug.clicked.connect(self.open_augments.emit)
+            ah.addWidget(btn_more_aug)
+            al.addLayout(ah)
+
+            agrid = QGridLayout()
+            agrid.setSpacing(8)
+            for idx, a in enumerate(augs[:6]):
+                tile = _frame("augCard")
+                tile.setMinimumHeight(52)
+                tip = f"{a.get('name', '')}\n{a.get('desc', '')}".strip()
+                tile.setToolTip(tip)
+                tl = QHBoxLayout(tile)
+                tl.setContentsMargins(9, 7, 9, 7)
+                tl.setSpacing(8)
+                rar = a.get("rarity") or "silver"
+                pm = augment_pixmap(self.engine.icons, a.get("id"), a.get("icon"), rarity=rar, size=32, radius=7)
+                tl.addWidget(_icon_label(pm, 32, a.get("name", ""), tip))
+                nv = QVBoxLayout()
+                nv.setSpacing(1)
+                nv.addWidget(QLabel(f"<b>{escape(a.get('name') or '')}</b>"))
+                sub_parts = [RARITY_CN.get(rar, "海克斯")]
+                if a.get("tier"):
+                    sub_parts.append(f"梯队 {a['tier']}")
+                if show_win and a.get("win") is not None:
+                    sub_parts.append(f"胜率 {_pct(a['win'])}")
+                nv.addWidget(theme.mark(QLabel(" · ".join(sub_parts)), muted=True))
+                tl.addLayout(nv, 1)
+                delta = float(a["delta"])
+                d_kind = "good" if delta >= 1.0 else "accent" if delta >= 0 else "bad"
+                tl.addWidget(_chip(f"{delta:+.1f}%", d_kind))
+                agrid.addWidget(tile, idx // 2, idx % 2)
+            al.addLayout(agrid)
+            self._hero_lay.addWidget(aug_card)
+
     def _render_enemy_card(self, enemies: dict | None, panel_data: dict | None, show_win: bool, rules_on: bool) -> None:
         _clear_layout(self._enemy_slots_lay)
         _clear_layout(self._enemy_rules_lay)
@@ -791,6 +992,7 @@ class AugmentsBoard(QWidget):
         self._augments: list[dict] = []
         self._hero_name = ""
         self._show_win = True
+        self._icons = None
         self._last_sig = None
 
         lay = QVBoxLayout(self)
@@ -829,15 +1031,17 @@ class AugmentsBoard(QWidget):
         self._last_sig = None
         self._rebuild()
 
-    def set_data(self, hero_name: str, augments: list[dict], show_win: bool) -> None:
-        sig = (hero_name, len(augments), self._rarity, show_win, theme.current_mode(),
-               tuple((a.get("name"), a.get("delta")) for a in augments[:6]))
+    def set_data(self, hero_name: str, augments: list[dict], show_win: bool, icons=None) -> None:
+        iv = getattr(icons, "version", 0) if icons is not None else 0
+        sig = (hero_name, len(augments), self._rarity, show_win, theme.current_mode(), iv,
+               tuple((a.get("id"), a.get("name"), a.get("delta")) for a in augments[:6]))
         if sig == self._last_sig:
             return
         self._last_sig = sig
         self._hero_name = hero_name
         self._augments = list(augments)
         self._show_win = show_win
+        self._icons = icons
         self._rebuild()
 
     def _rebuild(self) -> None:
@@ -856,24 +1060,228 @@ class AugmentsBoard(QWidget):
         if not rows:
             self._grid.addWidget(theme.mark(QLabel("该稀有度暂无足够样本的推荐海克斯"), muted=True), 0, 0)
             return
-        for idx, a in enumerate(rows[:10]):
+        for idx, a in enumerate(rows[:12]):
             card = _frame("augCard")
+            card.setMinimumHeight(54)
+            tip = f"{a.get('name', '')}\n{a.get('desc', '')}".strip()
+            card.setToolTip(tip)
             cl = QHBoxLayout(card)
             cl.setContentsMargins(10, 8, 10, 8)
             cl.setSpacing(8)
-            rar = a.get("rarity") or ""
+            rar = a.get("rarity") or "silver"
+            pm = augment_pixmap(self._icons, a.get("id"), a.get("icon"), rarity=rar, size=34, radius=7)
+            cl.addWidget(_icon_label(pm, 34, a.get("name", ""), tip))
             r_kind = "prism" if rar == "prismatic" else "warn" if rar == "gold" else "muted"
-            cl.addWidget(_chip(RARITY_CN.get(rar, "海克斯"), r_kind))
             nv = QVBoxLayout()
             nv.setSpacing(1)
             nv.addWidget(QLabel(f"<b>{escape(a.get('name') or '')}</b>"))
-            sub = f"梯队 {a['tier']}" if a.get("tier") else ""
+            sub_parts = [RARITY_CN.get(rar, "海克斯")]
+            if a.get("tier"):
+                sub_parts.append(f"梯队 {a['tier']}")
             if self._show_win and a.get("win") is not None:
-                sub += (" · " if sub else "") + f"胜率 {_pct(a['win'])}"
-            if sub:
-                nv.addWidget(theme.mark(QLabel(sub), muted=True))
+                sub_parts.append(f"胜率 {_pct(a['win'])}")
+            nv.addWidget(theme.mark(QLabel(" · ".join(sub_parts)), muted=True))
             cl.addLayout(nv, 1)
+            cl.addWidget(_chip(RARITY_CN.get(rar, "海克斯"), r_kind))
             delta = float(a["delta"])
             d_kind = "good" if delta >= 1.0 else "accent" if delta >= 0 else "bad"
             cl.addWidget(_chip(f"{delta:+.1f}%", d_kind))
             self._grid.addWidget(card, idx // 2, idx % 2)
+
+
+class HeroRankingBoard(QWidget):
+    """「英雄排行」页：离线全英雄胜率梯度榜（参考 resg.top，支持定位/梯队筛选、排序与点击进详情）。"""
+
+    hero_picked = Signal(str)
+
+    def __init__(self, engine, parent=None):
+        super().__init__(parent)
+        self.engine = engine
+        self._role = "all"
+        self._grade = "all"
+        self._sort_by = "win"
+        self._all_rows: list[dict] = []
+        self._last_sig = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(QLabel("<b style='font-size:15px'>全英雄胜率排行</b>"))
+        self._meta_chip = _chip("173 位英雄", "accent")
+        head.addWidget(self._meta_chip)
+        head.addStretch(1)
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("筛选英雄（中文 / 拼音 / 别名）")
+        self.filter_edit.setFixedWidth(220)
+        self.filter_edit.textChanged.connect(self._render_rows)
+        head.addWidget(self.filter_edit)
+        lay.addLayout(head)
+
+        # 定位筛选行
+        role_row = QHBoxLayout()
+        role_row.setSpacing(6)
+        self._role_btns: dict[str, QPushButton] = {}
+        for code, text in ROLE_FILTERS:
+            btn = theme.mark(QPushButton(text), filter=True, active=(code == "all"))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, c=code: self._set_role(c))
+            role_row.addWidget(btn)
+            self._role_btns[code] = btn
+        role_row.addStretch(1)
+        lay.addLayout(role_row)
+
+        # 梯队 + 排序行
+        sub_row = QHBoxLayout()
+        sub_row.setSpacing(6)
+        sub_row.addWidget(theme.mark(QLabel("梯队"), muted=True))
+        self._grade_btns: dict[str, QPushButton] = {}
+        for code, text in (("all", "全部"), ("S", "S"), ("A", "A"), ("B", "B"), ("C", "C"), ("D", "D")):
+            btn = theme.mark(QPushButton(text), filter=True, active=(code == "all"))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, c=code: self._set_grade(c))
+            sub_row.addWidget(btn)
+            self._grade_btns[code] = btn
+        sub_row.addStretch(1)
+        sub_row.addWidget(theme.mark(QLabel("排序"), muted=True))
+        self._sort_btns: dict[str, QPushButton] = {}
+        for code, text in (("win", "胜率"), ("pick", "出场率"), ("games", "对局数")):
+            btn = theme.mark(QPushButton(text), filter=True, active=(code == "win"))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, c=code: self._set_sort(c))
+            sub_row.addWidget(btn)
+            self._sort_btns[code] = btn
+        lay.addLayout(sub_row)
+
+        # 排行表格
+        self.table = QTableWidget(0, 6)
+        self.table.setObjectName("tierTable")
+        self.table.setHorizontalHeaderLabels(["排名", "英雄", "梯队", "胜率", "出场率", "对局数"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setCursor(Qt.PointingHandCursor)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        self.table.cellClicked.connect(self._on_row_clicked)
+        lay.addWidget(self.table, 1)
+
+    def _polish_group(self, btns: dict[str, QPushButton], active_code: str) -> None:
+        for c, b in btns.items():
+            b.setProperty("active", c == active_code)
+            if b.style():
+                b.style().unpolish(b)
+                b.style().polish(b)
+
+    def _set_role(self, code: str) -> None:
+        self._role = code
+        self._polish_group(self._role_btns, code)
+        self._render_rows()
+
+    def _set_grade(self, code: str) -> None:
+        self._grade = code
+        self._polish_group(self._grade_btns, code)
+        self._render_rows()
+
+    def _set_sort(self, code: str) -> None:
+        self._sort_by = code
+        self._polish_group(self._sort_btns, code)
+        self._render_rows()
+
+    def _on_row_clicked(self, row: int, _col: int) -> None:
+        item = self.table.item(row, 1)
+        if item is not None:
+            hid = item.data(Qt.UserRole)
+            if hid:
+                self.hero_picked.emit(str(hid))
+
+    def refresh_from(self, snap: dict) -> None:
+        dd = snap.get("data") or {}
+        show_win = snap.get("settings", {}).get("show_winrate", True)
+        sig = (dd.get("band_effective"), dd.get("patch"), dd.get("date"), show_win, theme.current_mode())
+        if sig == self._last_sig and self._all_rows:
+            return
+        self._last_sig = sig
+        self._show_win = show_win
+        self._all_rows = self.engine.hero_tier_list() if hasattr(self.engine, "hero_tier_list") else []
+        patch = dd.get("patch") or ""
+        band = dd.get("band_effective") or "全体"
+        self._meta_chip.setText(f"{len(self._all_rows)} 位英雄" + (f" · {patch}" if patch else ""))
+        self._render_rows()
+
+    def _render_rows(self) -> None:
+        q = self.filter_edit.text().strip().lower()
+        rows = []
+        for r in self._all_rows:
+            if self._role != "all" and self._role not in r.get("roles", ()):
+                continue
+            if self._grade != "all" and r.get("grade") != self._grade:
+                continue
+            if q and q not in r["name"].lower() and q not in r["nick"].lower() and q not in r.get("keywords", ""):
+                continue
+            rows.append(r)
+
+        if self._sort_by == "pick":
+            rows.sort(key=lambda x: -(x.get("pick") or 0.0))
+        elif self._sort_by == "games":
+            rows.sort(key=lambda x: -(x.get("games") or 0))
+        else:
+            rows.sort(key=lambda x: (x["rank"] if x["rank"] is not None else 9999, -(x.get("win") or 0.0)))
+
+        self.table.setRowCount(len(rows))
+        for idx, r in enumerate(rows):
+            self.table.setRowHeight(idx, 42)
+            rk_item = QTableWidgetItem(f"#{r['rank']}" if r.get("rank") else "—")
+            rk_item.setTextAlignment(Qt.AlignCenter)
+            rk_item.setForeground(QColor(theme.MUTED))
+            self.table.setItem(idx, 0, rk_item)
+
+            hero_item = QTableWidgetItem(f" {r['name']}  {r['nick']}".rstrip())
+            hero_item.setData(Qt.UserRole, r["id"])
+            pm = hero_pixmap(self.engine.store, self.engine.icons, r["id"], size=30, radius=7)
+            if not pm.isNull():
+                hero_item.setIcon(QIcon(pm))
+            self.table.setItem(idx, 1, hero_item)
+
+            grade = r.get("grade") or "—"
+            g_item = QTableWidgetItem(grade)
+            g_item.setTextAlignment(Qt.AlignCenter)
+            g_col = GRADE_COLORS.get(grade, theme.MUTED)
+            g_item.setForeground(QColor(g_col))
+            f = g_item.font()
+            f.setBold(True)
+            g_item.setFont(f)
+            self.table.setItem(idx, 2, g_item)
+
+            win_val = r.get("win")
+            w_txt = _pct(win_val) if getattr(self, "_show_win", True) else "—"
+            w_item = QTableWidgetItem(w_txt)
+            w_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if win_val is not None:
+                w_item.setForeground(QColor(theme.GOOD if win_val >= 0.52 else theme.ACCENT if win_val >= 0.495 else theme.BAD))
+                wf = w_item.font()
+                wf.setBold(True)
+                w_item.setFont(wf)
+            self.table.setItem(idx, 3, w_item)
+
+            p_item = QTableWidgetItem(_pct(r.get("pick")))
+            p_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            p_item.setForeground(QColor(theme.TEXT_2))
+            self.table.setItem(idx, 4, p_item)
+
+            games = r.get("games")
+            g_txt = f"{games/10000:.1f}万" if isinstance(games, (int, float)) and games >= 10000 else (str(games) if games else "—")
+            gm_item = QTableWidgetItem(g_txt)
+            gm_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            gm_item.setForeground(QColor(theme.MUTED))
+            self.table.setItem(idx, 5, gm_item)

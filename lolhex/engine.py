@@ -349,16 +349,16 @@ class Engine:
         bank = self._ensure_item_bank()
         if bank is None or not len(bank):
             return None
-        from .vision import champselect, shop as shop_mod
-        if getattr(self, "_shop_memo", None) is None:
-            self._shop_memo = champselect.Memo()
+        from .vision import shop as shop_mod
+        if getattr(self, "_shop_view_cache", None) is None:
+            self._shop_view_cache = shop_mod.ShopViewCache()
         raw = shop_mod.read_shop(
             img,
             bank,
             origin,
             layout=layout or shop_mod.DEFAULT_LAYOUT,
             anchor_reader=anchor_reader,
-            memo=self._shop_memo,
+            view_cache=self._shop_view_cache,
         )
         if not raw.get("open"):
             if self.state.get("shop") is not None:
@@ -402,7 +402,10 @@ class Engine:
         if not hasattr(self, "_lock") or not hasattr(self, "store"):
             return
         now = time.monotonic()
-        if now - getattr(self, "_last_aux_scan", 0.0) < 1.5 * getattr(self.settings, "speed_factor", 1.0):
+        # 商店已打开时切到 250ms 高速扫描（配合视图指纹记忆缓存，<8ms/帧），关店后恢复 1.2s 低功耗
+        shop_open = bool((self.state.get("shop") or {}).get("open"))
+        interval = (0.25 if shop_open else 1.2) * getattr(self.settings, "speed_factor", 1.0)
+        if now - getattr(self, "_last_aux_scan", 0.0) < interval:
             return
         need_enemies = (
             getattr(self.settings, "enemy_rules", True)
@@ -688,6 +691,35 @@ class Engine:
                 "win": (ranks.get(hid) or {}).get("win"), "rank": rank, "total": total,
                 "grade": rank_grade(rank, total)}
 
+    def hero_tier_list(self) -> list[dict]:
+        """全英雄胜率排行表（离线读取当前分段的 ranks.heroes，供「英雄排行」页直接渲染与筛选）。"""
+        with getattr(self.store, "_lock", nullcontext()):
+            ranks = (getattr(self.store, "ranks", None) or {}).get("heroes") or {}
+            heroes = getattr(self.store, "heroes", None) or {}
+            order = sorted((k for k, v in ranks.items() if v.get("win") is not None),
+                           key=lambda k: -float(ranks[k]["win"]))
+            pos = {k: i + 1 for i, k in enumerate(order)}
+            total = len(pos) or None
+            rows: list[dict] = []
+            for hid, h in heroes.items():
+                r = ranks.get(hid) or {}
+                rk = pos.get(hid)
+                rows.append({
+                    "id": str(hid),
+                    "name": str(h.get("name") or hid),
+                    "nick": str(h.get("nick") or ""),
+                    "roles": list(h.get("roles") or []),
+                    "keywords": str(h.get("keywords") or "").lower(),
+                    "win": r.get("win"),
+                    "pick": r.get("pick"),
+                    "games": r.get("games"),
+                    "rank": rk,
+                    "total": total,
+                    "grade": rank_grade(rk, total),
+                })
+            rows.sort(key=lambda x: (x["rank"] if x["rank"] is not None else 9999, -(x["win"] or 0.0), x["name"]))
+            return rows
+
     def _prefetch_hero(self, hid: str) -> None:
         self.store.hero(hid)
         self._panel_cache = (None, None)
@@ -888,6 +920,8 @@ class Engine:
             if getattr(self, "_loading_tracker", None) is not None:
                 self._loading_tracker.reset()
             self._shop_memo = None
+            if getattr(self, "_shop_view_cache", None) is not None:
+                self._shop_view_cache.reset()
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
                               offer=None, evaluation=None,
                               enemies=None, shop=None, picked_augments=[])

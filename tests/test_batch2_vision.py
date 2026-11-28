@@ -266,3 +266,60 @@ def test_control_panel_shows_teammates_copy_and_enemy_rules(tmp_path):
         panel.deleteLater()
         eng.stop()
         app.processEvents()
+
+
+def test_shop_view_cache_and_batch_classify(tmp_path):
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")
+    raw_items = bundled_icons().get("item") or {}
+    target_ids = ["2503", "4645", "3089", "3102"]
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    for iid, box in zip(target_ids, shop.DEFAULT_LAYOUT.grid_boxes):
+        icon = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items[iid]), np.uint8), cv2.IMREAD_COLOR)
+        _paste(frame, icon, box)
+    icon0 = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items["2503"]), np.uint8), cv2.IMREAD_COLOR)
+    _paste(frame, icon0, shop.DEFAULT_LAYOUT.inventory_boxes[0])
+
+    r1 = eng.scan_shop(frame, (0, 0), anchor_reader=lambda _c: ("所有物品", 0.99))
+    assert r1 and len(r1["slots"]) == 4 and "2503" in r1["owned_items"]
+    assert eng._shop_view_cache.misses == 1 and eng._shop_view_cache.hits == 0
+
+    # 同一视图第二次扫描直接命中 ShopViewCache
+    r2 = eng.scan_shop(frame, (0, 0), anchor_reader=lambda _c: ("所有物品", 0.99))
+    assert r2 and len(r2["slots"]) == 4 and eng._shop_view_cache.hits == 1
+
+
+def test_hero_ranking_board_back_button_and_augment_icons(tmp_path):
+    PySide6 = pytest.importorskip("PySide6.QtWidgets")
+    from lolhex.ui import mainwindow
+
+    app = PySide6.QApplication.instance() or PySide6.QApplication([])
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    tier_rows = eng.hero_tier_list()
+    assert len(tier_rows) >= 150
+    assert tier_rows[0]["rank"] == 1 and tier_rows[0]["grade"] == "S"
+
+    w = mainwindow.MainWindow(eng, SimpleNamespace(set_visible=lambda *a: None))
+    try:
+        w.show()
+        w.tabs.setCurrentIndex(3)
+        w.refresh()
+        assert w.ranking_board.table.rowCount() == len(tier_rows)
+        assert not w.btn_back_hero.isVisible()
+
+        # 从排行页进入英雄详情 → 自动切回出装页并显示「← 返回」按钮
+        w._open_hero_detail("103", from_tab=3)
+        assert w.tabs.currentIndex() == 0
+        assert not w.btn_back_hero.isHidden()
+        assert eng.snapshot()["hero_id"] == "103"
+
+        # 点击「← 返回」→ 清除当前英雄并退回排行页
+        w.btn_back_hero.click()
+        assert eng.snapshot()["hero_id"] is None
+        assert w.tabs.currentIndex() == 3
+        assert w.btn_back_hero.isHidden()
+    finally:
+        w.hide()
+        w.deleteLater()
+        eng.stop()
+        app.processEvents()

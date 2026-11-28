@@ -160,6 +160,44 @@ class ItemIconBank:
         iid = self.ids[order[0]] if best >= self.min_score and best - second >= self.min_margin else None
         return ItemMatch(iid, best, second)
 
+    def classify_batch(self, crops: list[np.ndarray]) -> list[ItemMatch]:
+        """批量识别整页装备格子：单次 BLAS 矩阵乘（~1–3ms），仅对边缘模糊格补跑 9 位移精检。"""
+        if not self.ids or not crops:
+            return [ItemMatch(None, 0.0, 0.0) for _ in crops]
+        results: list[ItemMatch | None] = [None] * len(crops)
+        valid_idx: list[int] = []
+        feats: list[np.ndarray] = []
+        for idx, crop in enumerate(crops):
+            if _flat(crop):
+                results[idx] = ItemMatch(None, 0.0, 0.0)
+                continue
+            f = _square_feature(crop)
+            if f is None:
+                results[idx] = ItemMatch(None, 0.0, 0.0)
+                continue
+            valid_idx.append(idx)
+            feats.append(f)
+        if feats:
+            sims = np.stack(feats) @ self.mat.T  # (K, N_items)
+            for row_i, idx in enumerate(valid_idx):
+                row = sims[row_i]
+                if len(row) >= 2:
+                    top2 = np.argpartition(-row, 1)[:2]
+                    if row[top2[1]] > row[top2[0]]:
+                        top2 = top2[::-1]
+                    best_i, sec_i = int(top2[0]), int(top2[1])
+                    best, second = float(row[best_i]), float(row[sec_i])
+                else:
+                    best_i, best, second = 0, float(row[0]), 0.0
+                if best >= self.min_score and best - second >= self.min_margin:
+                    results[idx] = ItemMatch(self.ids[best_i], best, second)
+                elif best >= 0.62:
+                    # 仅对接近阈值的格子做 ±1px 位移精检（如带金星角标或边框微偏）
+                    results[idx] = self.classify(crops[idx])
+                else:
+                    results[idx] = ItemMatch(None, best, second)
+        return [r if r is not None else ItemMatch(None, 0.0, 0.0) for r in results]
+
     @classmethod
     def from_bundled(cls, cache_dir: Path | None = None, allowed_ids: set[str] | None = None) -> "ItemIconBank":
         """从内置 item_icons.json（优先叠加本地缓存目录）构建装备图标库，完全离线。"""
@@ -278,6 +316,85 @@ def is_shop_open(img, anchor_reader=None, layout: ShopLayout = DEFAULT_LAYOUT) -
     return float(score or 0.0) >= 0.55 and any(k in low for k in SHOP_MARKERS)
 
 
+def _view_thumb(img, box: tuple[float, float, float, float], size: tuple[int, int]) -> np.ndarray | None:
+    crop = _crop(img, box)
+    if crop is None or crop.size == 0:
+        return None
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    return cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
+
+
+class ShopViewCache:
+    """商店分类页/滚动视图记忆缓存（LRU）：记住每个已看过的分类页装备坐标表，切回时 <1ms 直接跳出框。"""
+
+    def __init__(self, max_views: int = 24, tol: float = 3.5):
+        self.max_views = max_views
+        self.tol = tol
+        self._views: list[tuple[tuple[int, int, tuple[int, int]], np.ndarray, list[dict]]] = []
+        self._inv_key: tuple[int, int] | None = None
+        self._inv_thumb: np.ndarray | None = None
+        self._inv_owned: list[str] | None = None
+        self.hits = 0
+        self.misses = 0
+
+    def reset(self) -> None:
+        self._views.clear()
+        self._inv_key = None
+        self._inv_thumb = None
+        self._inv_owned = None
+
+    def _fingerprint(self, img, layout: ShopLayout) -> np.ndarray | None:
+        region = layout.grid_region or (0.20, 0.20, 0.52, 0.72)
+        t_head = _view_thumb(img, (0.175, 0.065, 0.520, 0.215), (48, 16))
+        t_grid = _view_thumb(img, region, (48, 36))
+        if t_head is None or t_grid is None:
+            return None
+        return np.concatenate([t_head.ravel(), t_grid.ravel()]).astype(np.int16)
+
+    def lookup_slots(self, img, origin: tuple[int, int], layout: ShopLayout) -> tuple[np.ndarray | None, list[dict] | None]:
+        fp = self._fingerprint(img, layout)
+        if fp is None:
+            return None, None
+        meta = (img.shape[1], img.shape[0], origin)
+        for i, (m, saved_fp, slots) in enumerate(self._views):
+            if m == meta and float(np.mean(np.abs(saved_fp - fp))) <= self.tol:
+                self._views.append(self._views.pop(i))
+                self.hits += 1
+                return fp, [dict(s) for s in slots]
+        self.misses += 1
+        return fp, None
+
+    def store_slots(self, img, origin: tuple[int, int], fp: np.ndarray | None, slots: list[dict]) -> None:
+        if fp is None or not slots:
+            return
+        meta = (img.shape[1], img.shape[0], origin)
+        self._views.append((meta, fp, [dict(s) for s in slots]))
+        if len(self._views) > self.max_views:
+            self._views.pop(0)
+
+    def lookup_owned(self, img, layout: ShopLayout) -> tuple[np.ndarray | None, list[str] | None]:
+        if not layout.inventory_boxes:
+            return None, None
+        xs = [b[0] for b in layout.inventory_boxes] + [b[2] for b in layout.inventory_boxes]
+        ys = [b[1] for b in layout.inventory_boxes] + [b[3] for b in layout.inventory_boxes]
+        thumb = _view_thumb(img, (min(xs), min(ys), max(xs), max(ys)), (36, 24))
+        if thumb is None:
+            return None, None
+        fp = thumb.ravel().astype(np.int16)
+        key = (img.shape[1], img.shape[0])
+        if self._inv_key == key and self._inv_thumb is not None and self._inv_owned is not None:
+            if float(np.mean(np.abs(self._inv_thumb - fp))) <= self.tol:
+                return fp, list(self._inv_owned)
+        return fp, None
+
+    def store_owned(self, img, fp: np.ndarray | None, owned: list[str]) -> None:
+        if fp is None:
+            return
+        self._inv_key = (img.shape[1], img.shape[0])
+        self._inv_thumb = fp
+        self._inv_owned = list(owned)
+
+
 def read_shop(
     img,
     bank: ItemIconBank,
@@ -286,6 +403,7 @@ def read_shop(
     layout: ShopLayout = DEFAULT_LAYOUT,
     anchor_reader=None,
     memo=None,
+    view_cache: ShopViewCache | None = None,
     min_slots_without_anchor: int = 4,
 ) -> dict:
     """截取游戏客户区 → {"open": bool, "slots": [...], "owned_items": [...]}。
@@ -298,12 +416,15 @@ def read_shop(
         return {"open": False, "slots": [], "owned_items": []}
 
     h, w = img.shape[:2]
-    classify = (lambda key, crop: memo(key, crop, bank.classify, lambda m: m.sure)) if memo is not None else (lambda _k, crop: bank.classify(crop))
 
     def _scan_boxes(boxes: list[tuple[float, float, float, float]] | tuple[tuple[float, float, float, float], ...], prefix: str) -> list[dict]:
+        crops = [_crop(img, rel) for rel in boxes]
+        if memo is not None:
+            matches = [memo((prefix, idx), c, bank.classify, lambda m: m.sure) for idx, c in enumerate(crops)]
+        else:
+            matches = bank.classify_batch(crops)
         found: list[dict] = []
-        for idx, rel in enumerate(boxes):
-            m = classify((prefix, idx), _crop(img, rel))
+        for idx, (rel, m) in enumerate(zip(boxes, matches)):
             if m.sure:
                 found.append({
                     "slot": idx,
@@ -313,23 +434,41 @@ def read_shop(
                 })
         return found
 
-    slots: list[dict] = []
-    if layout.grid_region is not None:
-        dyn_boxes = detect_shop_grid(img, layout.grid_region)
-        if dyn_boxes:
-            slots = _scan_boxes(dyn_boxes, "shop_dyn")
-    if len(slots) < 2 and layout.grid_boxes:
-        slots = _scan_boxes(layout.grid_boxes, "shop_grid")
+    view_fp = None
+    slots: list[dict] | None = None
+    if view_cache is not None:
+        view_fp, slots = view_cache.lookup_slots(img, origin, layout)
+    if slots is None:
+        slots = []
+        if layout.grid_region is not None:
+            dyn_boxes = detect_shop_grid(img, layout.grid_region)
+            if dyn_boxes:
+                slots = _scan_boxes(dyn_boxes, "shop_dyn")
+        if len(slots) < 2 and layout.grid_boxes:
+            slots = _scan_boxes(layout.grid_boxes, "shop_grid")
+        if view_cache is not None and slots:
+            view_cache.store_slots(img, origin, view_fp, slots)
 
     if anchor_reader is None and len(slots) < min_slots_without_anchor:
         return {"open": False, "slots": [], "owned_items": []}
 
-    owned: list[str] = []
-    seen_owned: set[str] = set()
-    for idx, rel in enumerate(layout.inventory_boxes):
-        m = classify(("shop_inv", idx), _crop(img, rel))
-        if m.sure and m.item_id not in seen_owned:
-            seen_owned.add(m.item_id)
-            owned.append(m.item_id)
+    inv_fp = None
+    owned: list[str] | None = None
+    if view_cache is not None:
+        inv_fp, owned = view_cache.lookup_owned(img, layout)
+    if owned is None:
+        owned = []
+        seen_owned: set[str] = set()
+        inv_crops = [_crop(img, rel) for rel in layout.inventory_boxes]
+        inv_matches = (
+            [memo(("shop_inv", idx), c, bank.classify, lambda m: m.sure) for idx, c in enumerate(inv_crops)]
+            if memo is not None else bank.classify_batch(inv_crops)
+        )
+        for m in inv_matches:
+            if m.sure and m.item_id not in seen_owned:
+                seen_owned.add(m.item_id)
+                owned.append(m.item_id)
+        if view_cache is not None:
+            view_cache.store_owned(img, inv_fp, owned)
 
     return {"open": True, "slots": slots, "owned_items": owned}

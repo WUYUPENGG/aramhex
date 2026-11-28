@@ -807,7 +807,7 @@ class ControlPanel(QWidget):
         self.btn = QPushButton()
         self.btn.setIcon(app_icon())
         self.btn.setIconSize(QSize(30, 30))
-        self.btn.setToolTip("海克斯大乱斗助手：点击展开/收起")
+        self.btn.setToolTip("海斗帮手：点击展开/收起")
         self.btn.setFixedSize(40, 40)
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.setStyleSheet(self.BTN_STYLE % 20)
@@ -1534,7 +1534,7 @@ class Overlay:
         self.panel.place(rect, in_client=grect is None)
 
 
-SINGLE_INSTANCE = "aramhex-single-instance"
+SINGLE_INSTANCE = "haidoubangshou-single-instance"
 
 
 def version_notice(settings) -> str | None:
@@ -1561,7 +1561,7 @@ def run(make_engine, minimized: bool = False) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("海克斯大乱斗助手")
+    app.setApplicationName("海斗帮手")
     app.setWindowIcon(app_icon())
     theme.apply(app)
 
@@ -1585,8 +1585,8 @@ def run(make_engine, minimized: bool = False) -> int:
             return 0
         if single_instance.denied:  # 通知不到以管理员身份运行的那个：告诉玩家它在哪，不再起第二个
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(None, "海克斯大乱斗助手",
-                                    "助手已经在运行（是以管理员身份打开的），请在屏幕右下角托盘里找它。\n"
+            QMessageBox.information(None, "海斗帮手",
+                                    "海斗帮手已经在运行（是以管理员身份打开的），请在屏幕右下角托盘里找它。\n"
                                     "想换成普通方式打开，先在托盘图标上右键退出它。")
             return 0
         if not single_instance.acquire(name, 10_000):
@@ -1620,8 +1620,8 @@ def run(make_engine, minimized: bool = False) -> int:
     server.newConnection.connect(on_second_instance)
     note = version_notice(engine.settings)
     if note:
-        tray.showMessage("海克斯大乱斗助手", note, app_icon(), 8000)
-    ov.notify = lambda text: tray.showMessage("海克斯大乱斗助手", text, app_icon(), 12000)
+        tray.showMessage("海斗帮手", note, app_icon(), 8000)
+    ov.notify = lambda text: tray.showMessage("海斗帮手", text, app_icon(), 12000)
     if not engine.settings.seen_welcome:
         def welcome():
             engine.settings.seen_welcome = True
@@ -1634,7 +1634,7 @@ def run(make_engine, minimized: bool = False) -> int:
     if failed:
         incomplete = patch.rollback_incomplete()
         log.warning("上次更新没装上%s：%s", "，旧文件没有全部还原" if incomplete else "", failed)
-        tray.showMessage("海克斯大乱斗助手",
+        tray.showMessage("海斗帮手",
                          "上次更新没有装上，也没能完全恢复原版本。请到官网重新下载安装。" if incomplete
                          else "上次更新没有装上，已恢复原版本。打开主界面点「立即更新」再试一次。",
                          app_icon(), 10000)

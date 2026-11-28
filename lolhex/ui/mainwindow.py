@@ -106,7 +106,14 @@ def quit_app(engine) -> None:
 
 
 BAND_CHOICES = [("", "全体")] + [(c, BANDS[c]) for c in BANDS]
-NAV_LABELS = ("出装与加点", "海克斯选择", "设置")
+NAV_LABELS = ("出装与加点", "海克斯选择", "设置", "英雄排行")
+# 左侧导航栏显示顺序（保持 self.tabs 索引 0=出装, 1=海克斯, 2=设置, 3=英雄排行，100% 兼容既有测试）
+RAIL_ITEMS: tuple[tuple[str, int], ...] = (
+    ("出装与加点", 0),
+    ("英雄排行", 3),
+    ("海克斯选择", 1),
+    ("设置", 2),
+)
 
 
 class _NavStack(QStackedWidget):
@@ -132,7 +139,7 @@ class MainWindow(QMainWindow):
         self._hint_shown = False
         self._compact = False
         self.setObjectName("main")  # 样式表（theme.py）只认它里面的控件，不影响浮窗
-        self.setWindowTitle(f"海克斯大乱斗助手 v{__version__}")
+        self.setWindowTitle(f"海斗帮手 v{__version__}")
         self.setWindowIcon(app_icon())
         self.resize(980, 780)
         self.setMinimumSize(360, 260)
@@ -160,12 +167,14 @@ class MainWindow(QMainWindow):
         rail_lay.addLayout(brand_row)
         rail_lay.addSpacing(4)
 
+        # 按 stack_idx 0..3 建按钮（保持 self._nav_buttons[i] == stack i 兼容既有测试），再按 RAIL_ITEMS 视觉顺序排进侧栏
         self._nav_buttons: list[QPushButton] = []
         for idx, text in enumerate(NAV_LABELS):
             btn = theme.mark(QPushButton(text), nav=True, active=(idx == 0))
             btn.clicked.connect(lambda _=False, i=idx: self.tabs.setCurrentIndex(i))
-            rail_lay.addWidget(btn)
             self._nav_buttons.append(btn)
+        for _text, stack_idx in RAIL_ITEMS:
+            rail_lay.addWidget(self._nav_buttons[stack_idx])
 
         rail_lay.addStretch(1)
         sep = _card("railSep")
@@ -243,12 +252,19 @@ class MainWindow(QMainWindow):
         hl = _card_layout(hc)
         hero_top = QHBoxLayout()
         hero_top.setSpacing(12)
+        self._return_to_tab = 0
+        self.btn_back_hero = theme.mark(QPushButton("← 返回"), pill=True)
+        self.btn_back_hero.setCursor(Qt.PointingHandCursor)
+        self.btn_back_hero.setToolTip("返回英雄总览 / 英雄排行（Esc）")
+        self.btn_back_hero.clicked.connect(self._go_back_from_hero)
+        self.btn_back_hero.hide()
         self.hero_avatar = QLabel()
         self.hero_avatar.setFixedSize(48, 48)
         self.hero_avatar.setAlignment(Qt.AlignCenter)
         self.hero_avatar.setPixmap(app_icon().pixmap(40, 40))
         self.hero_label = QLabel()
         self.hero_label.setTextFormat(Qt.RichText)
+        hero_top.addWidget(self.btn_back_hero, 0, Qt.AlignVCenter)
         hero_top.addWidget(self.hero_avatar, 0, Qt.AlignVCenter)
         hero_top.addWidget(self.hero_label, 1, Qt.AlignVCenter)
         hl.addLayout(hero_top)
@@ -315,7 +331,9 @@ class MainWindow(QMainWindow):
         self.tab_hero.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.tab_hero.hide()  # 保留完整富文本属性兼容既有测试，实际展示交由组件化卡片 BuildsBoard
         self.builds_board = cards.BuildsBoard(engine)
-        self.builds_board.hero_picked.connect(self.engine.set_hero)
+        self.builds_board.hero_picked.connect(lambda hid: self._open_hero_detail(hid, from_tab=0))
+        self.builds_board.open_augments.connect(lambda: self.tabs.setCurrentIndex(1))
+        self.builds_board.open_ranking.connect(lambda: self.tabs.setCurrentIndex(3))
         # 出装与敌方规则卡片放进滚动区，窗口缩放时顺滑滚动且不影响设置页高度
         w1_scroll = QScrollArea()
         w1_scroll.setWidget(self.builds_board)
@@ -366,6 +384,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(w2_scroll, "海克斯选择")
 
         self.tabs.addTab(self._settings_tab(), "设置")
+        self.ranking_board = cards.HeroRankingBoard(engine)
+        self.ranking_board.hero_picked.connect(lambda hid: self._open_hero_detail(hid, from_tab=3))
+        self.tabs.addTab(self.ranking_board, "英雄排行")
         self._refresh_theme_visuals()
         lay.addWidget(ws_card, 1)
         # 小屏或高缩放时保留完整内容，允许滚动，不让底部操作落到屏幕外。
@@ -605,12 +626,27 @@ class MainWindow(QMainWindow):
                 btn.style().polish(btn)
         if hasattr(self, "_section_title") and 0 <= idx < len(NAV_LABELS):
             self._section_title.setText(f"<b style='font-size:15px'>{NAV_LABELS[idx]}</b>")
+        if idx == 3 and hasattr(self, "ranking_board"):
+            self.ranking_board.refresh_from(self.engine.snapshot())
+
+    def _open_hero_detail(self, hid: str, *, from_tab: int = 0) -> None:
+        self._return_to_tab = from_tab
+        self.engine.set_hero(hid)
+        self.tabs.setCurrentIndex(0)
+        self.refresh()
+
+    def _go_back_from_hero(self) -> None:
+        target = self._return_to_tab if self._return_to_tab in (0, 3) else 0
+        self._return_to_tab = 0
+        self.engine.set_hero(None)
+        self.tabs.setCurrentIndex(target)
+        self.refresh()
 
     def _refresh_theme_visuals(self) -> None:
         """同步标题、顶部快捷切换按钮和富文本说明到当前生效主题（深色/浅色）。"""
         if hasattr(self, "_title_label"):
             self._title_label.setText(
-                f"<b style='font-size:13.5px'>海克斯助手</b><br>"
+                f"<b style='font-size:13.5px'>海斗帮手</b><br>"
                 f"<span style='font-size:11.5px;color:{theme.MUTED}'>v{__version__}</span>"
             )
         if hasattr(self, "btn_theme"):
@@ -790,7 +826,7 @@ class MainWindow(QMainWindow):
     def _toast(self, text: str) -> None:
         tray = getattr(self, "tray", None)
         if tray:
-            tray.showMessage("海克斯大乱斗助手", text, app_icon(), 6000)
+            tray.showMessage("海斗帮手", text, app_icon(), 6000)
 
     def _notify_tick(self):
         """游戏外才出：攒下的公告/新版本提示、数据已更新的提示、关了自动更新时的「是否更新」。
@@ -1307,6 +1343,8 @@ class MainWindow(QMainWindow):
         h, hid = snap.get("hero"), snap.get("hero_id")
         show_win = snap.get("settings", {}).get("show_winrate", True)
         d = self.engine.hero_panel(hid) if hid else None
+        if hasattr(self, "btn_back_hero"):
+            self.btn_back_hero.setVisible(bool(h))
         if h:
             r = (d or {}).get("rank") or {}
             b = self.engine.hero_brief(hid)
@@ -1377,7 +1415,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, "builds_board"):
             self.builds_board.refresh_from(snap, d)
         if hasattr(self, "augments_board"):
-            self.augments_board.set_data(h["name"] if h else "", (d or {}).get("augments") or [], show_win)
+            self.augments_board.set_data(h["name"] if h else "", (d or {}).get("augments") or [], show_win, icons=self.engine.icons)
+        if hasattr(self, "ranking_board") and self.tabs.currentIndex() == 3:
+            self.ranking_board.refresh_from(snap)
         self._render_offer(snap.get("evaluation"), show_win,
                            (snap.get("offer") or {}).get("pending_columns"))
 
@@ -1555,7 +1595,7 @@ class MainWindow(QMainWindow):
             self._hint_shown = True
             tray = getattr(self, "tray", None)
             if tray:
-                tray.showMessage("海克斯大乱斗助手", "助手仍在后台运行，右下角托盘图标可以重新打开或退出。",
+                tray.showMessage("海斗帮手", "海斗帮手仍在后台运行，右下角托盘图标可以重新打开或退出。",
                                  app_icon(), 4000)
 
 
@@ -1563,7 +1603,7 @@ class Tray(QSystemTrayIcon):
     def __init__(self, engine, window: MainWindow, overlay):
         super().__init__(app_icon())
         self.engine, self.window, self.overlay = engine, window, overlay
-        self.setToolTip(f"海克斯大乱斗助手 v{__version__}")
+        self.setToolTip(f"海斗帮手 v{__version__}")
         m = QMenu()
         m.setObjectName("tray")
         m.addAction("打开主界面", window.show_and_raise)
@@ -1602,7 +1642,7 @@ class Tray(QSystemTrayIcon):
     def _tooltip(self):
         s = self.engine.snapshot()
         h = s.get("hero")
-        self.setToolTip(f"海克斯大乱斗助手 v{__version__}\n" + PHASE_CN.get(s.get("phase"), "") +
+        self.setToolTip(f"海斗帮手 v{__version__}\n" + PHASE_CN.get(s.get("phase"), "") +
                         (f"\n英雄：{h['name']}" if h else ""))
 
     def quit(self):

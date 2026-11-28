@@ -184,6 +184,16 @@ QMainWindow#main QPushButton[heroTile="true"] { background: %(RAIL)s; color: %(T
 QMainWindow#main QPushButton[heroTile="true"]:hover { background: %(ACCENT_BG)s; border-color: %(ACCENT)s; color: %(ACCENT)s; }
 QMainWindow#main QProgressBar[thin="true"] { background: %(TRACK)s; border: none; border-radius: 2px; max-height: 5px; min-height: 5px; }
 QMainWindow#main QProgressBar[thin="true"]::chunk { background: %(ACCENT)s; border-radius: 2px; }
+QMainWindow#main QTableWidget#tierTable {
+    background: %(CARD)s; color: %(TEXT)s; border: 1px solid %(LINE)s; border-radius: 10px;
+    gridline-color: transparent; outline: none; alternate-background-color: %(RAIL)s; }
+QMainWindow#main QTableWidget#tierTable::item {
+    padding: 4px 8px; border-bottom: 1px solid %(LINE)s; color: %(TEXT)s; }
+QMainWindow#main QTableWidget#tierTable::item:hover { background: %(ITEM_HOVER)s; }
+QMainWindow#main QTableWidget#tierTable::item:selected { background: %(ITEM_SEL_BG)s; color: %(ITEM_SEL_TEXT)s; }
+QMainWindow#main QHeaderView::section {
+    background: %(RAIL)s; color: %(MUTED)s; border: none; border-bottom: 1px solid %(LINE)s;
+    padding: 7px 8px; font-size: 12px; font-weight: 600; }
 QMainWindow#main QFrame#rail { background: %(RAIL)s; border-right: 1px solid %(LINE)s; border-top: none; border-bottom: none; border-left: none; border-radius: 0px; }
 QMainWindow#main QFrame#railSep { background: %(LINE)s; border: none; max-height: 1px; }
 QMainWindow#main QFrame#workspaceCard { background: %(CARD)s; border: 1px solid %(LINE)s; border-radius: 12px; }

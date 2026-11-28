@@ -28,14 +28,14 @@ def _crash_log(text: str) -> str:
 
 def _crash(text: str) -> None:
     path = _crash_log(text)
-    msg = ("海克斯大乱斗助手打不开了。\n\n"
+    msg = ("海斗帮手打不开了。\n\n"
            "请重新下载安装包，直接覆盖安装就行（设置会保留）。\n\n"
            "点「是」打开下载页。")
     if path:
         msg += f"\n\n错误记录：{path}"
     try:
         import ctypes
-        if ctypes.windll.user32.MessageBoxW(None, msg, "海克斯大乱斗助手", 0x4 | 0x10) == 6:  # 是/否 + 错误图标；6 = 是
+        if ctypes.windll.user32.MessageBoxW(None, msg, "海斗帮手", 0x4 | 0x10) == 6:  # 是/否 + 错误图标；6 = 是
             import webbrowser
             webbrowser.open(DOWNLOAD_PAGE)
     except Exception:
