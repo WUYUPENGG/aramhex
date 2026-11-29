@@ -764,6 +764,42 @@ class ShopLayer(_Layer):
             p.setPen(border)
             p.drawText(tag_rect, Qt.AlignCenter, QFontMetrics(font).elidedText(label, Qt.ElideRight, tag_rect.width() - 4))
             drawn.append(tag_rect)
+
+        # 若 #1 下一件推荐不在当前页，在商店顶栏弹出「←/→ 分类指引」并绿框高亮目标分类图标
+        nav = shop.get("nav_hint")
+        if isinstance(nav, dict) and nav.get("text"):
+            guide_col = QColor(74, 222, 128)
+            tbox = nav.get("target_box")
+            if tbox and len(tbox) == 4:
+                tx0, ty0, tx1, ty1 = ((tbox[0] - ox) / dpr, (tbox[1] - oy) / dpr,
+                                      (tbox[2] - ox) / dpr, (tbox[3] - oy) / dpr)
+                t_rect = QRect(int(tx0) - 3, int(ty0) - 3, int(tx1 - tx0) + 6, int(ty1 - ty0) + 6)
+                p.setPen(QPen(guide_col, 2.5))
+                p.setBrush(QColor(74, 222, 128, 36))
+                p.drawRoundedRect(t_rect, 6, 6)
+                drawn.append(t_rect)
+            anchor = shop.get("anchor_px")
+            if anchor and len(anchor) == 4:
+                ax0, ay0, ax1, _ = ((anchor[0] - ox) / dpr, (anchor[1] - oy) / dpr,
+                                    (anchor[2] - ox) / dpr, (anchor[3] - oy) / dpr)
+                g_font = QFont("Microsoft YaHei UI")
+                g_font.setPixelSize(max(11, int((ax1 - ax0) * 0.022)))
+                g_font.setBold(True)
+                p.setFont(g_font)
+                g_txt = str(nav["text"])
+                fm = QFontMetrics(g_font)
+                bw = min(int(ax1 - ax0), fm.horizontalAdvance(g_txt) + 24)
+                bh = int(g_font.pixelSize() * 1.9)
+                bx = int((ax0 + ax1 - bw) / 2)
+                by = max(4, int(ay0) - bh - 4)
+                banner = QRect(bx, by, bw, bh)
+                p.setPen(QPen(guide_col, 1.5))
+                p.setBrush(QColor(11, 15, 22, min(245, self.bg_alpha + 20)))
+                p.drawRoundedRect(banner, 7, 7)
+                p.setPen(guide_col)
+                p.drawText(banner, Qt.AlignCenter, fm.elidedText(g_txt, Qt.ElideRight, bw - 12))
+                drawn.append(banner)
+
         p.end()
         self._publish(drawn, dpr)
 
@@ -796,6 +832,7 @@ class ControlPanel(QWidget):
     PANEL_BG = {"standard": "#101318ee", "dark": "#d4111622", "solid": "#ff111622"}
     bg_picked = Signal(str)  # 详情里点了「背景」按钮：要换成的那档，主界面存设置、生效
     pin_toggled = Signal(bool)  # 详情里切换「常驻浮球」：对局中不自动隐藏小圆球
+    pin_panel_toggled = Signal(bool)  # 详情里切换「固定面板」：展开后常驻右上角不自动收起
     STYLE_BODY = ("QWidget#body{background:%s;border:1px solid #3b4b63;border-radius:10px}"
                   "QFrame#ovCard{background:rgba(14,18,28,236);border:1px solid rgba(96,165,250,85);border-radius:8px}"
                   "QFrame#ovMate{background:rgba(18,32,52,238);border:1px solid rgba(96,165,250,115);border-radius:8px}"
@@ -912,6 +949,69 @@ class ControlPanel(QWidget):
         ml.addWidget(self.btn_copy_mates, 0, Qt.AlignVCenter)
         self._mate_names: list[str] = []
         self.mate_bar.hide()
+
+        # 局内敌方阵容快捷查看与设置区（无需切回桌面 APP，展开可一键选预设或搜英雄补录）
+        self.enemy_bar = QFrame()
+        self.enemy_bar.setObjectName("ovCard")
+        ebl = QVBoxLayout(self.enemy_bar)
+        ebl.setContentsMargins(8, 5, 8, 5)
+        ebl.setSpacing(5)
+        eb_head = QHBoxLayout()
+        eb_head.setSpacing(6)
+        self.enemy_summary_label = QLabel("<span style='color:#94a3b8'>敌方阵容：按 Tab 自动扫或点右侧设置</span>")
+        self.enemy_summary_label.setTextFormat(Qt.RichText)
+        self.enemy_summary_label.setWordWrap(True)
+        self.btn_enemy_toggle = QPushButton("敌方设置 ▾")
+        self.btn_enemy_toggle.setProperty("pill", True)
+        self.btn_enemy_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_enemy_toggle.clicked.connect(self._toggle_enemy_editor)
+        eb_head.addWidget(self.enemy_summary_label, 1)
+        eb_head.addWidget(self.btn_enemy_toggle, 0, Qt.AlignVCenter)
+        ebl.addLayout(eb_head)
+
+        self.enemy_editor = QWidget()
+        eel = QVBoxLayout(self.enemy_editor)
+        eel.setContentsMargins(0, 2, 0, 0)
+        eel.setSpacing(5)
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(4)
+        for p_label, p_ids in (
+            ("多法伤", ("99", "63", "134", "1", "51")),
+            ("多物理", ("51", "222", "238", "157", "64")),
+            ("多坦克", ("516", "54", "36", "78", "51")),
+            ("多回血", ("16", "267", "36", "8", "51")),
+        ):
+            pb = QPushButton(p_label)
+            pb.setCursor(Qt.PointingHandCursor)
+            pb.clicked.connect(lambda _=False, ids=list(p_ids): self._apply_enemy_preset(ids))
+            preset_row.addWidget(pb)
+        btn_clr_e = QPushButton("清空")
+        btn_clr_e.setCursor(Qt.PointingHandCursor)
+        btn_clr_e.clicked.connect(self._clear_enemies)
+        preset_row.addWidget(btn_clr_e)
+        eel.addLayout(preset_row)
+
+        e_search_row = QHBoxLayout()
+        e_search_row.setSpacing(4)
+        self.enemy_search = QLineEdit()
+        self.enemy_search.setPlaceholderText("+ 添加敌方英雄（回车）")
+        self.enemy_search.returnPressed.connect(self._add_enemy_pick)
+        self.enemy_search.installEventFilter(self)
+        self._enemy_completer_ready = False
+        self._enemy_names: dict[str, str] = {}
+        btn_add_e = QPushButton("添加")
+        btn_add_e.clicked.connect(self._add_enemy_pick)
+        e_search_row.addWidget(self.enemy_search, 1)
+        e_search_row.addWidget(btn_add_e)
+        eel.addLayout(e_search_row)
+
+        self.enemy_chips_row = QHBoxLayout()
+        self.enemy_chips_row.setSpacing(4)
+        eel.addLayout(self.enemy_chips_row)
+        self._enemy_chip_sig: tuple[str, ...] = ()
+        self.enemy_editor.hide()
+        ebl.addWidget(self.enemy_editor)
+
         info_card = QFrame()
         info_card.setObjectName("ovCard")
         ic_lay = QVBoxLayout(info_card)
@@ -927,8 +1027,14 @@ class ControlPanel(QWidget):
         bl.addLayout(search_row)
         bl.addWidget(self.search_feedback)
         bl.addWidget(self.mate_bar)
+        bl.addWidget(self.enemy_bar)
         bl.addWidget(info_card)
-        # 详情的背景与常驻浮球开关
+        # 详情的固定面板、常驻浮球与背景开关
+        self.pin_panel_btn = QPushButton()
+        self.pin_panel_btn.setToolTip("开启后右上角出装/敌方信息面板固定常驻，不再 5 秒自动收起。")
+        self.pin_panel_btn.clicked.connect(self._toggle_pin_panel)
+        self._pinned_panel = bool(getattr(engine.settings, "overlay_pin_panel", False))
+        self._show_pin_panel_btn()
         self.pin_btn = QPushButton()
         self.pin_btn.setToolTip("开启后对局中右上角小圆球一直常驻显示；关闭则移到角落才浮现。")
         self.pin_btn.clicked.connect(self._toggle_pin)
@@ -940,7 +1046,8 @@ class ControlPanel(QWidget):
         self.bg_btn.clicked.connect(self._next_bg)
         self._show_bg_btn()
         bg_row = QHBoxLayout()
-        bg_row.setSpacing(6)
+        bg_row.setSpacing(4)
+        bg_row.addWidget(self.pin_panel_btn)
         bg_row.addWidget(self.pin_btn)
         bg_row.addStretch(1)
         bg_row.addWidget(self.bg_btn)
@@ -1090,20 +1197,24 @@ class ControlPanel(QWidget):
     def eventFilter(self, obj, ev):
         if obj is self.body_win and ev.type() == QEvent.WindowDeactivate and self._typing_on:
             QTimer.singleShot(0, self._sync_no_activate)  # 等 Windows 换完前台再看是不是点到别处了
-        if obj is self.search and ev.type() == QEvent.MouseButtonPress:
+        if obj in (self.search, getattr(self, "enemy_search", None)) and ev.type() == QEvent.MouseButtonPress:
             self._start_typing()  # 点进搜索框才让详情窗口当前台，不然字打不进来
-        if obj is self.search and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
-            self.search.clear()
+        if obj in (self.search, getattr(self, "enemy_search", None)) and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+            obj.clear()
             self.give_back_focus()
             return True
         return super().eventFilter(obj, ev)
 
     def _typing(self) -> bool:
-        return self._typing_on and self.search.hasFocus()
+        es = getattr(self, "enemy_search", None)
+        return self._typing_on and (self.search.hasFocus() or (es is not None and es.hasFocus()))
 
     def auto_hide(self, phase, in_champ_select: bool = True) -> None:
-        """展开后鼠标离开一段时间就收起。选英雄阶段自动展开的不收（进了游戏才开始计时）。"""
+        """展开后鼠标离开一段时间就收起；若开启了「📌 固定面板」则常驻不收起。"""
         if not self.expanded or not self.isVisible():
+            return
+        if getattr(self, "_pinned_panel", False) or getattr(self.engine.settings, "overlay_pin_panel", False):
+            self._away_since = None
             return
         pos = QCursor.pos()
         if self.frameGeometry().contains(pos) or (self.body_win.isVisible() and self.body_win.frameGeometry().contains(pos)):
@@ -1176,8 +1287,101 @@ class ControlPanel(QWidget):
         self._show_bg_btn()
         self.bg_btn.setVisible(shown)
 
+    def _toggle_enemy_editor(self) -> None:
+        show = not self.enemy_editor.isVisible()
+        self.enemy_editor.setVisible(show)
+        self.btn_enemy_toggle.setText("收起 ▴" if show else "敌方设置 ▾")
+        if show:
+            self._ensure_enemy_completer()
+        self.body.adjustSize()
+        self._place_body()
+        self.give_back_focus()
+
+    def _ensure_enemy_completer(self) -> None:
+        if getattr(self, "_enemy_completer_ready", False) or not getattr(self.engine.store, "heroes", None):
+            return
+        comp, self._enemy_names = hero_completer(self.engine.store, self)
+        comp.activated.connect(self._add_enemy_text)
+        self.enemy_search.setCompleter(comp)
+        self._enemy_completer_ready = True
+
+    def _add_enemy_text(self, text: str) -> None:
+        hid = self._enemy_names.get(text) or self.engine.store.resolve_hero(text)
+        self.enemy_search.clear()
+        if hid:
+            cur = [h["hero_id"] for h in ((self.engine.snapshot().get("enemies") or {}).get("heroes") or [])]
+            if str(hid) not in cur:
+                self.engine.set_enemies((cur + [str(hid)])[:5], source="manual")
+                self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _add_enemy_pick(self) -> None:
+        t = self.enemy_search.text().strip()
+        if t:
+            self._add_enemy_text(t)
+
+    def _apply_enemy_preset(self, ids: list[str]) -> None:
+        self.engine.set_enemies(ids[:5], source="manual")
+        self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _remove_enemy_hero(self, hid: str) -> None:
+        cur = [h["hero_id"] for h in ((self.engine.snapshot().get("enemies") or {}).get("heroes") or []) if str(h["hero_id"]) != str(hid)]
+        self.engine.set_enemies(cur or None, source="manual")
+        self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _clear_enemies(self) -> None:
+        self.engine.set_enemies(None, source="manual")
+        self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _sync_enemy_bar(self, snap: dict) -> None:
+        enemies = snap.get("enemies") or {}
+        heroes = enemies.get("heroes") or []
+        prof = enemies.get("profile") or {}
+        if heroes:
+            names = "/".join(escape(h.get("name") or str(h["hero_id"])) for h in heroes[:5])
+            tags = " ".join(f"<span style='color:#fbbf24'>[{escape(t)}]</span>" for t in (prof.get("tags") or ())[:2])
+            self.enemy_summary_label.setText(f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}".strip())
+        else:
+            self.enemy_summary_label.setText("<span style='color:#94a3b8'>敌方阵容：按 Tab 自动扫或点右侧设置</span>")
+        sig = tuple(str(h["hero_id"]) for h in heroes)
+        if sig != getattr(self, "_enemy_chip_sig", ()):
+            self._enemy_chip_sig = sig
+            while self.enemy_chips_row.count():
+                item = self.enemy_chips_row.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            for h in heroes[:5]:
+                ehid = str(h["hero_id"])
+                btn = QPushButton(f"{h.get('name') or ehid} ×")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, cid=ehid: self._remove_enemy_hero(cid))
+                self.enemy_chips_row.addWidget(btn)
+            if heroes:
+                self.enemy_chips_row.addStretch(1)
+
+    def _show_pin_panel_btn(self) -> None:
+        on = getattr(self, "_pinned_panel", False)
+        self.pin_panel_btn.setText("📌 已固定" if on else "📌 固定")
+        self.pin_panel_btn.setProperty("pill", on)
+        if self.pin_panel_btn.style():
+            self.pin_panel_btn.style().unpolish(self.pin_panel_btn)
+            self.pin_panel_btn.style().polish(self.pin_panel_btn)
+
+    def set_pinned_panel(self, on: bool) -> None:
+        self._pinned_panel = bool(on)
+        self._show_pin_panel_btn()
+
+    def _toggle_pin_panel(self) -> None:
+        self._pinned_panel = not getattr(self, "_pinned_panel", False)
+        self._show_pin_panel_btn()
+        self.pin_panel_toggled.emit(self._pinned_panel)
+        self.give_back_focus()
+
     def _show_pin_btn(self) -> None:
-        self.pin_btn.setText("常驻浮球：开" if getattr(self, "_pinned_ball", False) else "常驻浮球：关")
+        self.pin_btn.setText("浮球常驻：开" if getattr(self, "_pinned_ball", False) else "浮球常驻：关")
 
     def set_pinned_ball(self, on: bool) -> None:
         self._pinned_ball = bool(on)
@@ -1224,6 +1428,7 @@ class ControlPanel(QWidget):
             or (snap.get("offer") and snap.get("evaluation"))
             or self.pinned()
             or snap.get("settings", {}).get("overlay_pin_button") is True
+            or snap.get("settings", {}).get("overlay_pin_panel") is True
             or bool((snap.get("shop") or {}).get("open"))
         ):
             return True
@@ -1330,7 +1535,14 @@ class ControlPanel(QWidget):
         pos = QCursor.pos()
         on_panel = self.frameGeometry().contains(pos) or (
             self.body_win.isVisible() and self.body_win.frameGeometry().contains(pos))
-        if self.expanded and not self._hold_for_hero and not self._typing() and not on_panel:
+        if (
+            self.expanded
+            and not self._hold_for_hero
+            and not self._typing()
+            and not on_panel
+            and not getattr(self, "_pinned_panel", False)
+            and not snap.get("settings", {}).get("overlay_pin_panel", False)
+        ):
             self.toggle()
         log.info("%s，游戏按钮不再固定显示", why)
 
@@ -1356,8 +1568,17 @@ class ControlPanel(QWidget):
                 log.debug("选英雄：认出英雄 %s，浮窗自动展开", hid)
                 self.toggle()
                 self._auto_opened = True
+        pin_panel_on = snap.get("settings", {}).get("overlay_pin_panel", False) is True
+        if pin_panel_on != getattr(self, "_pinned_panel", False):
+            self.set_pinned_panel(pin_panel_on)
+        if pin_panel_on and snap.get("phase") == "ingame" and not self.expanded and not getattr(self, "_pin_panel_opened", False):
+            self._pin_panel_opened = True
+            self.toggle()
+        elif snap.get("phase") != "ingame":
+            self._pin_panel_opened = False
         if not self.expanded:
             return
+        self._sync_enemy_bar(snap)
         self._ensure_completer()
         show_win = snap.get("settings", {}).get("show_winrate", True)
         h = snap.get("hero")
@@ -1474,6 +1695,11 @@ class ControlPanel(QWidget):
         html = "<br>".join(parts)
         if self.info.text() != html:
             self.info.setText(html)
+            # 显式按内卡片有效宽度重算富文本高度，避免加入合成件/规则提示后底部被裁切
+            w_eff = max(260, self.body.width() - 40)
+            h_need = self.info.heightForWidth(w_eff)
+            if h_need > 0:
+                self.info.setMinimumHeight(h_need + 4)
             self.info.adjustSize()
             self.body.adjustSize()
             self._place_body()  # 详情变高：往下长，位置不变
@@ -1483,9 +1709,14 @@ class ControlPanel(QWidget):
 
     def _with_hide_hint(self, name: str | None, nick: str | None, snap: dict) -> str:
         """英雄名那一行（name 为 None：没认出英雄）。对局中按需模式（收起后按钮会藏起来）在同一行最右边写一句怎么叫出来；
-        不放「退出助手」旁边，免得当成退出后还能唤出。按钮在右上角时紧挨按钮，在左上角时写明位置。
-        名字加称号太长（只有「烈娜塔 · 戈拉斯克 炼金男爵」）就不写称号，免得一行挤不下折断。"""
-        on = snap.get("phase") == "ingame" and snap.get("settings", {}).get("overlay_on_demand", False) is True
+        已开启「常驻浮球」或「固定面板」时不再显示隐藏提示。"""
+        st = snap.get("settings") or {}
+        on = (
+            snap.get("phase") == "ingame"
+            and st.get("overlay_on_demand", False) is True
+            and not st.get("overlay_pin_button", False)
+            and not st.get("overlay_pin_panel", False)
+        )
         if name is None:
             first = "<span style='color:#e7c35a'>未识别到英雄，请手动选择</span>"
         else:

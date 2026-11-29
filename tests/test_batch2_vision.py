@@ -730,3 +730,57 @@ def test_team_comp_analysis_and_champ_select_bench_fill(tmp_path):
     })
     assert "偏全 AD" in html and "备选建议" in html
     eng.stop()
+
+
+def test_shop_anti_flicker_nav_hint_and_control_panel_pin_and_enemies(tmp_path, monkeypatch):
+    PySide6 = pytest.importorskip("PySide6.QtWidgets")
+    from lolhex.ui import overlay
+    from lolhex.ui.overlay import ControlPanel
+
+    app = PySide6.QApplication.instance() or PySide6.QApplication([])
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")  # 阿狸 (#1 首件 黯炎火炬 -> 法师分类)
+
+    # 1) 2 帧防闪烁滞回：同一视图下格子临时丢失 2 帧保持稳定，第 3 帧或切页才移除
+    cache = shop.ShopViewCache(hold_misses=2)
+    ctx = (1920, 1080, (0, 0), "recommended", None)
+    s1 = {"slot": 0, "item_id": "2503", "score": 0.9, "box": (400, 700, 440, 740)}
+    s2 = {"slot": 1, "item_id": "4645", "score": 0.9, "box": (470, 700, 510, 740)}
+    assert len(cache.stabilize_slots(ctx, [s1, s2])) == 2
+    assert len(cache.stabilize_slots(ctx, [s1])) == 2  # miss 1: kept
+    assert len(cache.stabilize_slots(ctx, [s1])) == 2  # miss 2: kept
+    assert len(cache.stabilize_slots(ctx, [s1])) == 1  # miss 3: dropped
+
+    # 2) 属性反推商店分类
+    assert shop.infer_item_category(["SpellDamage", "Mana"]) == "mage"
+    assert shop.infer_item_category(["Damage", "CriticalStrike", "AttackSpeed"]) == "marksman"
+    assert shop.infer_item_category(["ArmorPenetration", "Damage"]) == "assassin"
+    assert shop.infer_item_category(["Armor", "Health"]) == "tank"
+
+    # 3) ControlPanel 固定展开面板不自动收起 + 浮窗内直接预设敌方阵容
+    eng._set(phase="ingame")
+    eng.settings.overlay_pin_panel = True
+    panel = ControlPanel(eng)
+    try:
+        panel.expanded = True
+        panel.show()
+        panel.update_from(eng.snapshot())
+        # 即使模拟离开鼠标很久，开启「📌 固定面板」后也不会自动收起
+        panel._away_since = 0.0
+        panel.auto_hide("ingame", False)
+        assert panel.expanded is True
+
+        # 浮窗内一键切换「多法伤」敌方预设，无需切回桌面 APP
+        panel._apply_enemy_preset(["99", "63", "134", "1", "51"])
+        snap = eng.snapshot()
+        assert snap["enemies"] and snap["enemies"]["profile"]["ap_count"] >= 3
+        assert "敌方(5)" in panel.enemy_summary_label.text()
+        assert "阵容提示（规则·非统计）" in panel.info.text()
+        # 点击清空
+        panel._clear_enemies()
+        assert eng.snapshot()["enemies"] is None
+    finally:
+        panel.close()
+        panel.deleteLater()
+        eng.stop()
+        app.processEvents()

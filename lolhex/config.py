@@ -220,6 +220,7 @@ class Settings:
     enemy_rules: bool = True        # 基于敌方阵容的规则式出装提示（显式标注非统计结论）
     teammate_ocr: bool = True       # 选人左下角聊天框队友 ID 识别
     overlay_pin_button: bool = False  # 对局中常驻显示右上角浮窗按钮（不自动隐藏）
+    overlay_pin_panel: bool = False   # 对局中固定展开右上角出装/敌方信息面板（不 5 秒自动收起）
     teammate_api_url: str = ""      # 可选外部队友战绩摘要接口（默认空=关闭，仅存本机）
     teammate_api_token: str = ""    # 可选外部接口本机鉴权 Token（仅存本机，不进日志）
     overlay_opacity: int = 85       # 浮窗不透明度（30–100）
@@ -310,6 +311,8 @@ class Settings:
                 setattr(s, flag, True)
         if not isinstance(s.overlay_pin_button, bool):
             s.overlay_pin_button = False
+        if not isinstance(s.overlay_pin_panel, bool):
+            s.overlay_pin_panel = False
         if not isinstance(s.teammate_api_url, str):
             s.teammate_api_url = ""
         if not isinstance(s.teammate_api_token, str):

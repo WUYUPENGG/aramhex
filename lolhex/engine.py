@@ -208,6 +208,7 @@ class Engine:
             "badge_position": getattr(st, "badge_position", "top"),
             "overlay_on_demand": getattr(st, "overlay_on_demand", True),
             "overlay_pin_button": getattr(st, "overlay_pin_button", False),
+            "overlay_pin_panel": getattr(st, "overlay_pin_panel", False),
             "game_lang": getattr(st, "game_lang", "zh_CN"),
             "theme_mode": getattr(st, "theme_mode", "system"),
             "ui_preset": getattr(st, "ui_preset", "liquid"),
@@ -539,13 +540,16 @@ class Engine:
             view_cache=self._shop_view_cache,
         )
         if not raw.get("open"):
+            if getattr(self, "_shop_view_cache", None) is not None:
+                self._shop_view_cache.clear_live()
             if self.state.get("shop") is not None:
                 self._set(shop=None)
             return None
         rec = self.shop_recommendations(owned_items=raw.get("owned_items") or [])
         by_id = {str(it["item_id"]): it for it in (rec or {}).get("items", [])}
         next_id = (rec or {}).get("next_recommended_id")
-        next_name = (by_id.get(str(next_id)) or {}).get("name") if next_id else None
+        next_info = (by_id.get(str(next_id)) or {}) if next_id else {}
+        next_name = next_info.get("name") if next_id else None
         build_stage = (rec or {}).get("build_stage") or "core_1"
         stage_label = (rec or {}).get("stage_label") or ""
         starter_ids = [str(x) for x in ((rec or {}).get("starter_ids") or ())]
@@ -554,8 +558,10 @@ class Engine:
         comp_by_id = {str(c["item_id"]): c for c in next_components}
         owned_set = {str(x) for x in (raw.get("owned_items") or ())}
         enriched_slots = []
+        visible_ids: set[str] = set()
         for slot in raw["slots"]:
             iid = str(slot["item_id"])
+            visible_ids.add(iid)
             info = by_id.get(iid) or {}
             is_owned = bool(info.get("owned", iid in owned_set))
             is_next = bool(next_id and iid == next_id and not is_owned)
@@ -580,6 +586,51 @@ class Engine:
                 "builds_into": str(next_id) if is_component and next_id else None,
                 "builds_into_name": next_name if is_component else None,
             })
+
+        # 若下一件核心推荐不在当前可见商店格子中，生成「←/→ 分类切换指引」
+        nav_hint = None
+        if next_id and str(next_id) not in visible_ids and str(next_id) not in owned_set:
+            target_cat = shop_mod.infer_item_category(next_info.get("types"))
+            target_label = shop_mod.CATEGORY_CN.get(target_cat, "全部")
+            target_idx = shop_mod.CATEGORY_INDEX.get(target_cat, 0)
+            ord_n = next_info.get("order")
+            ord_tag = f"#{ord_n} " if ord_n else ""
+            disp_name = next_name or str(next_id)
+            shop_tab = raw.get("shop_tab") or "all"
+            active_cat = raw.get("active_category")
+            active_idx = raw.get("active_category_idx")
+            cat_boxes = raw.get("category_boxes") or {}
+            if shop_tab == "recommended":
+                direction = "switch_all"
+                target_box = raw.get("all_items_tab_box")
+                text = f"→ 切「所有物品 → {target_label}」找 {ord_tag}{disp_name}"
+            elif active_idx is not None and target_idx < active_idx:
+                direction = "left"
+                target_box = cat_boxes.get(target_cat)
+                text = f"← 往左切「{target_label}」找 {ord_tag}{disp_name}"
+            elif active_idx is not None and target_idx > active_idx:
+                direction = "right"
+                target_box = cat_boxes.get(target_cat)
+                text = f"→ 往右切「{target_label}」找 {ord_tag}{disp_name}"
+            elif active_cat == target_cat:
+                direction = "scroll"
+                target_box = cat_boxes.get(target_cat)
+                text = f"↓ 在「{target_label}」内向下滚动找 {ord_tag}{disp_name}"
+            else:
+                direction = "right"
+                target_box = cat_boxes.get(target_cat)
+                text = f"📍 去「{target_label}」分类找 {ord_tag}{disp_name}"
+            nav_hint = {
+                "item_id": str(next_id),
+                "item_name": disp_name,
+                "order": ord_n,
+                "target_category": target_cat,
+                "target_label": target_label,
+                "direction": direction,
+                "target_box": target_box,
+                "text": text,
+            }
+
         shop_state = {
             "open": True,
             "hero_id": (rec or {}).get("hero_id") or self.state.get("hero_id"),
@@ -591,6 +642,10 @@ class Engine:
             "starter_ids": starter_ids,
             "next_components": next_components,
             "slots": enriched_slots,
+            "shop_tab": raw.get("shop_tab") or "all",
+            "active_category": raw.get("active_category"),
+            "anchor_px": raw.get("anchor_px"),
+            "nav_hint": nav_hint,
             "rule_adjustments": (rec or {}).get("rule_adjustments") or [],
             "hud_scale": raw.get("hud_scale", 1.0),
             "timing_ms": raw.get("timing_ms"),
@@ -714,15 +769,18 @@ class Engine:
                         anchor="center",
                     )
                     if ax1 > ax0 and ay1 > ay0:
-                        strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0))
+                        # 商店与装备图标比对不走 OCR，使用 mask=False 彻底消除浮窗外框导致的自遮挡闪烁闭环
+                        strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
                         shop_hit = shop_mod.looks_like_shop_chrome_crop(strip)
                     if not shop_hit:
+                        if getattr(self, "_shop_view_cache", None) is not None:
+                            self._shop_view_cache.clear_live()
                         if shop_open:
                             self._set(shop=None)
                     else:
                         now = time.monotonic()
                         if not shop_open or now - last_full_shop >= 0.24:
-                            frame = capture.grab(rect)
+                            frame = capture.grab(rect, mask=False)
                             if not capture.is_blank(frame):
                                 self.scan_shop(frame, (rect.left, rect.top))
                                 last_full_shop = now
@@ -738,10 +796,10 @@ class Engine:
                         anchor="center",
                     )
                     if sx1 > sx0 and sy1 > sy0:
-                        sb_strip = capture.grab(win.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0))
+                        sb_strip = capture.grab(win.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0), mask=False)
                         if sb_mod.looks_like_scoreboard_chrome_crop(sb_strip):
                             last_sb_scan = now
-                            frame = capture.grab(rect)
+                            frame = capture.grab(rect, mask=False)
                             if not capture.is_blank(frame):
                                 self.scan_scoreboard(frame, skip_chrome_gate=True)
             except Exception:

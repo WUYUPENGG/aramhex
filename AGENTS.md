@@ -72,7 +72,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 8. 测试包**默认只出便携版**：安装包的 AppId 和官方版相同（`packaging/LolHex.iss:14`），
    装上去会被当成官方版升级。要验安装流程才用 Run workflow 取消勾选。
 9. 测试完整跑法（本机）：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q`，
-   期望 `1292 passed, 18 skipped`（18 = Windows-only；原 6 个字体度量测试已随 `overlay.py` 1px 截断修复解锁通过）。
+   期望 `1293 passed, 18 skipped`（18 = Windows-only；原 6 个字体度量测试已随 `overlay.py` 1px 截断修复解锁通过）。
 
 ## 3. 环境事实（别踩）
 
@@ -118,7 +118,8 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
-| `docs/HANDOFF_V2.md` | **最新阶段交接（`test.8` 基线）**：已完成项、实机痛点、商店 `<250ms` + 分阶段出装、`Tab` 记分板动态威胁规则、队友战绩、布隆终稿重绘规格与防踩坑备忘 |
+| `docs/HANDOFF_V3.md` | **最新阶段交接（`test.11` 基线）**：`test.9`–`test.11` 全量改动汇总、商店防闪烁 4 层流水线与分类导航、Tab 记分板动态威胁、选人阵容补位、以及后续 Tab 深化/海克斯×出装联动/演进路线图 |
+| `docs/HANDOFF_V2.md` | 上一阶段交接（`test.8` 基线）：早期实机痛点梳理与布隆终稿重绘规格 |
 | `docs/DELIVERY_NEXT_PHASE.md` | 本次评审交付：真实状态、推荐实施顺序、测试不变量、素材要求与验收清单 |
 | `docs/HANDOFF.md` | 早期项目来龙去脉、调研结论、初始 8 项工作、打包的坑 |
 | `docs/ROADMAP.md` | 界面重构和新功能的可行性、从哪下手、没验证的事 |

@@ -452,6 +452,8 @@ class MainWindow(QMainWindow):
             panel.bg_picked.connect(self._bg_picked)
         if hasattr(panel, "pin_toggled"):
             panel.pin_toggled.connect(self._pin_overlay_toggled)
+        if hasattr(panel, "pin_panel_toggled"):
+            panel.pin_panel_toggled.connect(self._pin_panel_toggled)
         # 1.2.0：不再有详情快捷键（不好按），只靠鼠标唤出，这里写明怎么唤出
         self.corner_hint = QLabel("按钮游戏内隐藏，鼠标移过去浮现")
         self.corner_hint.setWordWrap(True)
@@ -1043,6 +1045,18 @@ class MainWindow(QMainWindow):
         self.engine.settings.set_by_user("overlay_pin_button", bool(on))
         if hasattr(self, "set_pin_overlay"):
             _set_checked_quietly(self.set_pin_overlay, bool(on))
+        self._write_settings()
+
+    def _pin_panel_toggled(self, on: bool) -> None:
+        """详情里点了「📌 固定」：展开面板常驻右上角不自动收起，并同步保存。"""
+        self.engine.settings.set_by_user("overlay_pin_panel", bool(on))
+        if on:
+            self.engine.settings.set_by_user("overlay_pin_button", True)
+            if hasattr(self, "set_pin_overlay"):
+                _set_checked_quietly(self.set_pin_overlay, True)
+            panel = getattr(self.overlay, "panel", None)
+            if hasattr(panel, "set_pinned_ball"):
+                panel.set_pinned_ball(True)
         self._write_settings()
 
     def _autostart_edited(self, on: bool) -> None:
