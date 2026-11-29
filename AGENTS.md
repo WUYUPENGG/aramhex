@@ -119,6 +119,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 | 文件 | 讲什么 |
 |---|---|
 | `docs/HANDOFF_V2.md` | **最新阶段交接（`test.8` 基线）**：已完成项、实机痛点、商店 `<250ms` + 分阶段出装、`Tab` 记分板动态威胁规则、队友战绩、布隆终稿重绘规格与防踩坑备忘 |
+| `docs/DELIVERY_NEXT_PHASE.md` | 本次评审交付：真实状态、推荐实施顺序、测试不变量、素材要求与验收清单 |
 | `docs/HANDOFF.md` | 早期项目来龙去脉、调研结论、初始 8 项工作、打包的坑 |
 | `docs/ROADMAP.md` | 界面重构和新功能的可行性、从哪下手、没验证的事 |
 | `docs/ENVIRONMENT.md` | 两套环境怎么搭、CI 怎么跑、踩过的坑、出包和下载 |
