@@ -215,7 +215,19 @@ def configured_endpoint(settings=None) -> str:
     return ""
 
 
-def fetch_external_summary(raw_name: str, endpoint: str, timeout: float = 4.0) -> dict | None:
+def configured_token(settings=None) -> str:
+    """获取用户显式保存在本机的可选鉴权 Token（绝不写入代码或日志）。"""
+    env_tok = (os.environ.get("ARAMHEX_TEAMMATE_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    if settings is not None:
+        val = (getattr(settings, "teammate_api_token", "") or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def fetch_external_summary(raw_name: str, endpoint: str, *, token: str = "", timeout: float = 4.0) -> dict | None:
     """向用户显式配置的外部接口拉取单个队友战绩摘要；endpoint 为空时直接返回 None。"""
     ep = (endpoint or "").strip()
     rid = normalize_id(raw_name)
@@ -226,8 +238,9 @@ def fetch_external_summary(raw_name: str, endpoint: str, timeout: float = 4.0) -
     else:
         sep = "&" if "?" in ep else "?"
         url = f"{ep}{sep}riot_id={quote(rid, safe='')}"
+    headers = {"Authorization": f"Bearer {token.strip()}"} if (token or "").strip() else None
     try:
-        resp = requests.get(url, timeout=timeout)
+        resp = requests.get(url, headers=headers, timeout=timeout)
         if resp.status_code != 200:
             return None
         return normalize_summary(rid, resp.json())

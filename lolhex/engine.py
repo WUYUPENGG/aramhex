@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cloud, i18n, item_rules, recommend, teammate_profile
+from . import cloud, i18n, item_rules, recommend, team_comp, teammate_profile
 from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore
@@ -146,6 +146,7 @@ class Engine:
         self._teammate_notebook = teammate_profile.TeammateNotebook(self.home / "data" / "teammates_notes.json")
         self._teammate_fetching: set[str] = set()
         self._loading_tracker = None   # 加载界面敌方 5 人追踪器（模块 C）
+        self._scoreboard_tracker = None  # 局内 Tab 记分板跨帧增量追踪器（模块 C2）
         self._shop_memo = None         # 局内商店格子静止缓存（模块 B）
         self._last_aux_scan = 0.0
         from .data.icons import IconCache
@@ -164,7 +165,8 @@ class Engine:
             "vision": {"status": "idle", "calibrated": False, "last_scan": None, "blank": False},
             "offer": None, "evaluation": None,
             "champ_select": None,  # {"bench": [...], "team": [...], "teammates"?: [...]}，每项带胜率和排名
-            "enemies": None,       # 模块 C：敌方 5 人与定位画像
+            "enemies": None,       # 模块 C/C2：敌方 5 人、定位画像与记分板动态威胁
+            "scoreboard": None,    # 模块 C2：Tab 记分板跨帧聚合快照（双方头像/装备/敌方 KDA）
             "shop": None,          # 模块 B：商店打开时的装备框选状态
             "picked_augments": [], # 模块 D 预留：已选海克斯 ID 列表
         }
@@ -173,7 +175,8 @@ class Engine:
 
     def start(self) -> None:
         for name, fn in (("data", self._data_loop), ("observer", self._observer_loop),
-                         ("vision", self._vision_loop), ("item_bank", self._prewarm_item_bank)):
+                         ("vision", self._vision_loop), ("shop", self._shop_loop),
+                         ("item_bank", self._prewarm_item_bank)):
             threading.Thread(target=fn, name=name, daemon=True).start()
 
     def _prewarm_item_bank(self) -> None:
@@ -204,11 +207,14 @@ class Engine:
             "show_winrate": getattr(st, "show_winrate", True),
             "badge_position": getattr(st, "badge_position", "top"),
             "overlay_on_demand": getattr(st, "overlay_on_demand", True),
+            "overlay_pin_button": getattr(st, "overlay_pin_button", False),
+            "game_lang": getattr(st, "game_lang", "zh_CN"),
             "theme_mode": getattr(st, "theme_mode", "system"),
             "ui_preset": getattr(st, "ui_preset", "liquid"),
             "shop_overlay": getattr(st, "shop_overlay", True),
             "enemy_rules": getattr(st, "enemy_rules", True),
             "teammate_ocr": getattr(st, "teammate_ocr", True),
+            "teammate_api_configured": bool(teammate_profile.configured_endpoint(st)),
             "overlay_opacity": getattr(st, "overlay_opacity", 85),
             "overlay_scale": getattr(st, "overlay_scale", 1.0),
         }
@@ -281,14 +287,78 @@ class Engine:
         self.state["vision"]["calibrated"] = False
         self._rescan.set()
 
-    def set_enemies(self, hero_ids: list[str] | None, source: str = "manual") -> dict | None:
-        """设置当前对局敌方阵容（最多 5 人），触发规则式出装重算。"""
+    def set_enemies(self, hero_ids: list[str] | None, source: str = "manual", *, scoreboard: dict | None = None) -> dict | None:
+        """设置当前对局敌方阵容（最多 5 人，可叠加记分板实时 KDA/出装），触发规则式出装重算。"""
         with getattr(self.store, "_lock", nullcontext()):
-            profile = item_rules.enemy_profile(self.store, hero_ids, source=source) if hero_ids else None
+            profile = item_rules.enemy_profile(self.store, hero_ids, source=source, scoreboard=scoreboard) if hero_ids else None
         with self._lock:
             self.state["enemies"] = profile
             self._panel_cache = (None, None)
         return profile
+
+    def _ensure_hero_bank(self):
+        """确保离线英雄头像库就绪（对局中直接启动时也可立即识别 Tab 记分板 10 人头像）。"""
+        if getattr(self, "_icon_bank", None) is not None:
+            return self._icon_bank
+        from .vision import portraits
+        import cv2
+        import numpy as np
+
+        heroes = getattr(self.store, "heroes", None) or {}
+        if not heroes:
+            return None
+        bundled = portraits.hero_icons()
+        imgs = {}
+        for hid, h in heroes.items():
+            alias = h.get("alias")
+            raw = bundled.get(alias) if alias else None
+            if raw:
+                img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                if img is not None:
+                    imgs[str(hid)] = img
+        if imgs:
+            self._icon_bank = portraits.IconBank(imgs)
+        return getattr(self, "_icon_bank", None)
+
+    def scan_scoreboard(self, img, *, kda_reader=None, skip_chrome_gate: bool = False) -> dict | None:
+        """模块 C2：识别局内 Tab 记分板（10 人头像 + 装备 + 敌方 KDA），跨帧增量合并并联动动态威胁防装。"""
+        if not getattr(self.settings, "enemy_rules", True):
+            return None
+        hero_bank = self._ensure_hero_bank()
+        item_bank = self._ensure_item_bank()
+        if hero_bank is None:
+            return None
+        from .vision import scoreboard as sb_mod
+
+        if kda_reader is None:
+            try:
+                from .vision.ocr import OCR
+                kda_reader = OCR.get().recognize
+            except Exception:
+                kda_reader = None
+
+        raw = sb_mod.read_scoreboard(
+            img,
+            hero_bank,
+            item_bank,
+            kda_reader=kda_reader,
+            skip_chrome_gate=skip_chrome_gate,
+        )
+        if not raw.get("open"):
+            return None
+        tracker = getattr(self, "_scoreboard_tracker", None)
+        if tracker is None:
+            tracker = sb_mod.ScoreboardTracker()
+            self._scoreboard_tracker = tracker
+        snap = tracker.observe(raw)
+        if not snap:
+            return None
+        with self._lock:
+            self.state["scoreboard"] = snap
+        enemy_ids = snap.get("enemy_ids") or []
+        if enemy_ids:
+            self.set_enemies(enemy_ids, source="scoreboard_ocr", scoreboard=snap)
+        return snap
 
     def rescan_teammates(self) -> None:
         """清除选人阶段已缓存的队友 ID，下一轮选人扫描时重新读取聊天框。"""
@@ -353,11 +423,12 @@ class Engine:
                     }
         return norm
 
-    def _schedule_teammate_summaries(self, mates: list[dict]) -> None:
+    def _schedule_teammate_summaries(self, mates: list[dict], *, force: bool = False) -> bool:
         """仅当显式配置外部战绩端点时，异步拉取未缓存队友的近期战绩摘要（默认关闭，不上传 ID）。"""
         endpoint = teammate_profile.configured_endpoint(getattr(self, "settings", None))
         if not endpoint:
-            return
+            return False
+        token = teammate_profile.configured_token(getattr(self, "settings", None))
         nb = self._notebook()
         fetching = getattr(self, "_teammate_fetching", None)
         if fetching is None:
@@ -367,19 +438,21 @@ class Engine:
         with self._lock:
             for m in mates:
                 rid = teammate_profile.normalize_id(m.get("raw_name") or "")
-                if not rid or rid in fetching or nb.get_cached_summary(rid) is not None:
+                if not rid or rid in fetching:
+                    continue
+                if not force and nb.get_cached_summary(rid) is not None:
                     continue
                 fetching.add(rid)
                 pending.append(rid)
         if not pending:
-            return
+            return True
 
         def _worker() -> None:
             for rid in pending:
                 if self._stop.is_set():
                     break
                 try:
-                    summary = teammate_profile.fetch_external_summary(rid, endpoint)
+                    summary = teammate_profile.fetch_external_summary(rid, endpoint, token=token)
                     if summary is not None:
                         self.update_teammate_summary(rid, summary)
                 finally:
@@ -387,6 +460,15 @@ class Engine:
                         fetching.discard(rid)
 
         threading.Thread(target=_worker, name="teammate_summary", daemon=True).start()
+        return True
+
+    def refresh_teammate_summaries(self, *, force: bool = True) -> bool:
+        """用户点击「手动查战绩」时按本机配置的外部源拉取当前队友摘要；未配置端点返回 False。"""
+        cs = self.state.get("champ_select") or {}
+        mates = [m for m in (cs.get("teammates") or ()) if isinstance(m, dict) and m.get("raw_name")]
+        if not mates:
+            return False
+        return self._schedule_teammate_summaries(mates, force=force)
 
     def scan_teammates(self, img, detect=None, memo=None) -> tuple[list[dict], str]:
         """模块 E1/E2：读取选人界面左下角聊天框队友 ID，并附加本机标签、同队次数与可选外部摘要。"""
@@ -550,8 +632,10 @@ class Engine:
             from .vision import capture
             from .vision import shop as shop_mod
 
-            # 仅查商店且当前关店：先用顶栏极小条带 <0.5ms 初筛，未开店直接返回（零全屏截屏开销）
-            if need_shop and not shop_open and not need_enemies:
+            # 先用顶栏极小条带 <0.5ms 检测开关状态：
+            # - 关店状态未命中商店外观 → 直接跳过全屏截屏；
+            # - 已开店状态顶栏消失 → 立刻清空 state['shop']，避免关店残影。
+            if need_shop and not need_enemies:
                 ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
                     shop_mod.DEFAULT_LAYOUT.anchor_box,
                     rect.width,
@@ -562,6 +646,8 @@ class Engine:
                 if ax1 > ax0 and ay1 > ay0:
                     strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0))
                     if not shop_mod.looks_like_shop_chrome_crop(strip):
+                        if shop_open:
+                            self._set(shop=None)
                         return
 
             t_grab0 = time.perf_counter()
@@ -586,6 +672,82 @@ class Engine:
                     )
         except Exception:
             log.debug("局内辅助识别跳过", exc_info=True)
+
+    def _shop_loop(self) -> None:
+        """独立轻量商店 + Tab 记分板监测线程：与海克斯 OCR 解耦，开店期间 80ms 秒判关店，按 Tab 秒扫敌方阵容与动态威胁。"""
+        from .vision import capture
+        from .vision import scoreboard as sb_mod
+        from .vision import shop as shop_mod
+
+        last_full_shop = 0.0
+        last_sb_scan = 0.0
+        while not self._stop.is_set():
+            if self.state.get("phase") != "ingame":
+                if self.state.get("shop") is not None:
+                    self._set(shop=None)
+                capture.release()
+                self._stop.wait(0.4)
+                continue
+            want_shop = getattr(self.settings, "shop_overlay", True) and bool(self.state.get("hero_id"))
+            want_sb = getattr(self.settings, "enemy_rules", True)
+            if (not want_shop and not want_sb) or self.state.get("offer") is not None:
+                if self.state.get("offer") is not None and self.state.get("shop") is not None:
+                    self._set(shop=None)
+                self._stop.wait(0.2)
+                continue
+            hwnd = win.find_game_window()
+            rect = win.client_rect(hwnd)
+            if not rect or not win.is_foreground(hwnd):
+                if self.state.get("shop") is not None:
+                    self._set(shop=None)
+                self._stop.wait(0.25)
+                continue
+            shop_open = bool((self.state.get("shop") or {}).get("open"))
+            try:
+                shop_hit = False
+                if want_shop:
+                    ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
+                        shop_mod.DEFAULT_LAYOUT.anchor_box,
+                        rect.width,
+                        rect.height,
+                        (rect.left, rect.top),
+                        anchor="center",
+                    )
+                    if ax1 > ax0 and ay1 > ay0:
+                        strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0))
+                        shop_hit = shop_mod.looks_like_shop_chrome_crop(strip)
+                    if not shop_hit:
+                        if shop_open:
+                            self._set(shop=None)
+                    else:
+                        now = time.monotonic()
+                        if not shop_open or now - last_full_shop >= 0.24:
+                            frame = capture.grab(rect)
+                            if not capture.is_blank(frame):
+                                self.scan_shop(frame, (rect.left, rect.top))
+                                last_full_shop = now
+
+                # 商店未打开时，轻量检测 Tab / O 记分板顶栏条带（~100KB，<0.5ms）
+                now = time.monotonic()
+                if not shop_hit and want_sb and now - last_sb_scan >= 0.25:
+                    sx0, sy0, sx1, sy1 = shop_mod.pixel_box(
+                        sb_mod.DEFAULT_LAYOUT.header_box,
+                        rect.width,
+                        rect.height,
+                        (rect.left, rect.top),
+                        anchor="center",
+                    )
+                    if sx1 > sx0 and sy1 > sy0:
+                        sb_strip = capture.grab(win.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0))
+                        if sb_mod.looks_like_scoreboard_chrome_crop(sb_strip):
+                            last_sb_scan = now
+                            frame = capture.grab(rect)
+                            if not capture.is_blank(frame):
+                                self.scan_scoreboard(frame, skip_chrome_gate=True)
+            except Exception:
+                log.debug("商店/记分板监测线程跳过", exc_info=True)
+            self._stop.wait(0.08 if (self.state.get("shop") or {}).get("open") else 0.15)
+        capture.release()
 
     def search_heroes(self, query: str = "", limit: int = 12) -> list[dict]:
         """供主界面 / ⌘K 搜索与敌方选择器使用：按中文名、称号、别名、拼音/首字母模糊检索。"""
@@ -1030,6 +1192,14 @@ class Engine:
             if got["bench"] or got["team"]:
                 cs = {k: [{**s, **self.hero_brief(s["hero_id"])} for s in got[k]] for k in ("bench", "team")}
                 cs["mine"] = got["mine"]
+                comp = team_comp.analyze_team_comp(
+                    getattr(self, "store", None),
+                    [s["hero_id"] for s in got.get("team") or ()],
+                    [s["hero_id"] for s in got.get("bench") or ()],
+                    brief_fn=self.hero_brief,
+                )
+                if comp:
+                    cs["team_comp"] = comp
         if cards:
             cs = cs or {"bench": [], "team": [], "mine": None}
             cs["cards"] = [{**c, **self.hero_brief(c["hero_id"])} for c in cards]
@@ -1108,12 +1278,14 @@ class Engine:
                 self._teammate_notebook.new_session()
             if getattr(self, "_loading_tracker", None) is not None:
                 self._loading_tracker.reset()
+            if getattr(self, "_scoreboard_tracker", None) is not None:
+                self._scoreboard_tracker.reset()
             self._shop_memo = None
             if getattr(self, "_shop_view_cache", None) is not None:
                 self._shop_view_cache.reset()
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
                               offer=None, evaluation=None,
-                              enemies=None, shop=None, picked_augments=[])
+                              enemies=None, scoreboard=None, shop=None, picked_augments=[])
 
     def _on_game_end(self) -> None:
         self._clear_selection()

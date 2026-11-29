@@ -548,3 +548,185 @@ def test_teammate_profile_notebook_summary_and_cards(tmp_path, monkeypatch):
         panel.deleteLater()
         eng.stop()
         app.processEvents()
+
+
+def test_shop_close_clears_immediately_and_overlay_pin_button_and_b1_token(tmp_path, monkeypatch):
+    PySide6 = pytest.importorskip("PySide6.QtWidgets")
+    from lolhex import teammate_profile
+    from lolhex.ui.overlay import ControlPanel
+    from lolhex.vision import capture, window
+
+    app = PySide6.QApplication.instance() or PySide6.QApplication([])
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")
+    eng.settings.enemy_rules = False
+
+    # 1) 已开商店状态 → 顶栏变为亮色非商店画面时，无需全屏截屏立即清空 state['shop']
+    eng._set(shop={"open": True, "slots": [{"item_id": "2503", "box": (0, 0, 40, 40)}], "owned_items": []})
+    grabbed = []
+    monkeypatch.setattr(
+        capture,
+        "grab",
+        lambda rect: (grabbed.append((rect.width, rect.height)), np.full((rect.height, rect.width, 3), (235, 235, 235), np.uint8))[1],
+    )
+    eng._last_aux_scan = 0.0
+    eng._aux_ingame_tick(window.Rect(0, 0, 1920, 1080))
+    assert eng.snapshot()["shop"] is None
+    assert len(grabbed) == 1 and grabbed[0][0] < 900 and grabbed[0][1] < 100
+
+    # 2) overlay_pin_button=True 时，即使 overlay_on_demand=True 也会常驻显示小浮球
+    eng._set(phase="ingame")
+    eng.settings.overlay_on_demand = True
+    eng.settings.overlay_pin_button = False
+    panel = ControlPanel(eng)
+    try:
+        panel._pin_over = True
+        assert panel.button_needed(eng.snapshot(), window.Rect(0, 0, 1920, 1080), True) is False
+        eng.settings.overlay_pin_button = True
+        assert panel.button_needed(eng.snapshot(), window.Rect(0, 0, 1920, 1080), True) is True
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+
+    # 3) 方向 B1 本机 Token 发送 Bearer 头且不出现在 snapshot() 明文中
+    eng.settings.teammate_api_url = "http://127.0.0.1:9999/api?riot_id={riot_id}"
+    eng.settings.teammate_api_token = "secret-local-token-xyz"
+    snap = eng.snapshot()
+    assert snap["settings"]["teammate_api_configured"] is True
+    assert "secret-local-token-xyz" not in str(snap)
+
+    seen_headers = {}
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {"games": 15, "win_rate": 0.6, "kda": 4.1, "top_heroes": ["阿狸"]}
+
+    def fake_get(url, headers=None, timeout=4.0):
+        seen_headers.update(headers or {})
+        return _FakeResp()
+
+    monkeypatch.setattr(teammate_profile.requests, "get", fake_get)
+    got = teammate_profile.fetch_external_summary("测试#1234", eng.settings.teammate_api_url, token=eng.settings.teammate_api_token)
+    assert got is not None and got["win_rate"] == 0.6
+    assert seen_headers.get("Authorization") == "Bearer secret-local-token-xyz"
+    eng.stop()
+
+
+def test_scoreboard_tracker_fed_ad_and_ap_dynamic_threat_rules(tmp_path):
+    from lolhex.vision import scoreboard as sb_mod
+
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")  # 阿狸
+    eng._ensure_item_bank()
+    eng._ensure_hero_bank()
+    bundled_h = portraits.hero_icons()
+    raw_items = bundled_icons().get("item") or {}
+
+    ally_ids = ["103", "11", "67", "555", "254"]
+    # 敌方只有 1 名物理（李青 64）+ 2 名法师（拉克丝 99、布兰德 63）+ 2 名辅助/坦克（锤石 412、阿利斯塔 12）
+    # 静态定位原本不会触发高物伤规则，但当李青 11/2/5 杀穿时应立刻触发物理核心发育护甲/中娅建议！
+    enemy_ids = ["64", "99", "63", "412", "12"]
+
+    frame1 = np.full((1080, 1920, 3), (120, 120, 120), np.uint8)
+    hx0, hy0, hx1, hy1 = shop.resolve_box(sb_mod.DEFAULT_LAYOUT.header_box, 1920, 1080, anchor="center")
+    frame1[hy0:hy1, hx0:hx1] = (43, 33, 14)
+    for hid, box in zip(ally_ids, sb_mod.DEFAULT_LAYOUT.ally_portraits):
+        icon = cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame1, icon, box, anchor="center")
+    # 第 1 帧只露出前 3 名敌人（模拟战争迷雾），给李青放幽梦之灵(3142)
+    for idx, hid in enumerate(enemy_ids[:3]):
+        icon = cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame1, icon, sb_mod.DEFAULT_LAYOUT.enemy_portraits[idx], anchor="center")
+    ad_item = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items["3142"]), np.uint8), cv2.IMREAD_COLOR)
+    _paste_resolved(frame1, ad_item, sb_mod.DEFAULT_LAYOUT.enemy_items[0][0], anchor="center")
+
+    kda_f1 = iter(["11/2/5", "2/4/3", "1/5/2", "", ""])
+    snap1 = eng.scan_scoreboard(frame1, kda_reader=lambda _c: (next(kda_f1, ""), 0.99))
+    assert snap1 is not None and snap1["source"] == "scoreboard_ocr"
+    assert snap1["enemy_ids"] == ["64", "99", "63"]
+    assert snap1["enemies"][0]["fed"] is True and "3142" in snap1["enemies"][0]["items"]
+
+    # 自动联动动态物理核心威胁规则（含非统计声明）
+    rec1 = eng.shop_recommendations("103")
+    assert rec1 and any(r["rule_id"] == "enemy_fed_ad" and r["source"] == "rule" and "非统计" in r["disclaimer"] for r in rec1["rule_adjustments"])
+    assert any("李青(11/2/5)" in r["rule_reason"] for r in rec1["rule_adjustments"])
+
+    # 第 2 帧：后 2 名敌人现身，但第 0 行模拟战争迷雾空着 → 跨帧增量合并保留已确认的李青和 KDA！
+    frame2 = np.full((1080, 1920, 3), (120, 120, 120), np.uint8)
+    frame2[hy0:hy1, hx0:hx1] = (43, 33, 14)
+    for hid, box in zip(ally_ids, sb_mod.DEFAULT_LAYOUT.ally_portraits):
+        icon = cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame2, icon, box, anchor="center")
+    for idx in (3, 4):
+        hid = enemy_ids[idx]
+        icon = cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame2, icon, sb_mod.DEFAULT_LAYOUT.enemy_portraits[idx], anchor="center")
+    kda_f2 = iter(["", "10/1/8", "1/5/2", "0/3/9", "1/4/7"])
+    snap2 = eng.scan_scoreboard(frame2, kda_reader=lambda _c: (next(kda_f2, ""), 0.99))
+    assert snap2 is not None and set(snap2["enemy_ids"]) == set(enemy_ids)
+    # 李青仍在，同时拉克丝 10/1/8 也触发法系核心威胁！
+    rec2 = eng.shop_recommendations("103")
+    rule_ids2 = {r["rule_id"] for r in rec2["rule_adjustments"]}
+    assert "enemy_fed_ad" in rule_ids2 and "enemy_fed_ap" in rule_ids2
+
+
+def test_shop_recommended_tab_3_big_cards_and_9_popular_slots(tmp_path):
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    bank = eng._ensure_item_bank()
+    raw_items = bundled_icons().get("item") or {}
+    rec_ids = ["3158", "6653", "3020"]
+    pop_ids = ["3020", "4645", "6655", "3089", "6653", "3100", "3135", "4646", "3157"]
+
+    frame = np.full((1080, 1920, 3), (28, 22, 18), np.uint8)
+    for iid, box in zip(rec_ids, shop.DEFAULT_LAYOUT.recommended_boxes):
+        icon = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items[iid]), np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame, icon, box, anchor="center")
+    for iid, box in zip(pop_ids, shop.DEFAULT_LAYOUT.popular_boxes):
+        icon = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items[iid]), np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame, icon, box, anchor="center")
+
+    res = shop.read_shop(frame, bank, (0, 0), anchor_reader=None)
+    assert res["open"] is True
+    assert len(res["slots"]) == 12
+    assert set(s["item_id"] for s in res["slots"]) == set(rec_ids + pop_ids)
+
+
+def test_team_comp_analysis_and_champ_select_bench_fill(tmp_path):
+    from lolhex import team_comp
+    from lolhex.ui.overlay import champ_select_summary
+
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+
+    # 1) 全 AD 阵容（薇恩 67、凯特琳 51、劫 238、亚索 157）+ 备选池有法师（拉克丝 99、阿狸 103）
+    comp_ad = team_comp.analyze_team_comp(eng.store, ["67", "51", "238", "157"], ["99", "103", "516"], brief_fn=eng.hero_brief)
+    assert comp_ad is not None
+    assert any(i["code"] == "all_ad" for i in comp_ad["issues"])
+    assert any(p["hero_id"] in ("99", "103") and "补法伤" in p["reason"] for p in comp_ad["bench_picks"])
+    assert "偏全 AD" in comp_ad["summary"]
+
+    # 2) 全 AP 阵容（拉克丝 99、阿狸 103、布兰德 63、维克托 112）+ 备选池有射手/坦克（凯特琳 51、奥恩 516）
+    comp_ap = team_comp.analyze_team_comp(eng.store, ["99", "103", "63", "112"], ["51", "516"], brief_fn=eng.hero_brief)
+    assert comp_ap is not None
+    codes = {i["code"] for i in comp_ap["issues"]}
+    assert "all_ap" in codes and "no_frontline" in codes
+    reasons = {p["hero_id"]: p["reason"] for p in comp_ap["bench_picks"]}
+    assert "补物伤" in reasons.get("51", "") and "补前排" in reasons.get("516", "")
+
+    # 3) 偏全肉缺输出（奥恩 516、蒙多 36、塔姆 223、波比 78）+ 备选池有射手（凯特琳 51）
+    comp_tank = team_comp.analyze_team_comp(eng.store, ["516", "36", "223", "78"], ["51"], brief_fn=eng.hero_brief)
+    assert comp_tank is not None
+    assert any(i["code"] == "all_tank" for i in comp_tank["issues"])
+    assert any(p["hero_id"] == "51" and "补输出" in p["reason"] for p in comp_tank["bench_picks"])
+
+    # 4) 验证 champ_select_summary 自动渲染阵容短板提示
+    html = champ_select_summary({
+        "team": [{"hero_id": "67", "name": "薇恩", "win": 0.51, "grade": "B"}],
+        "bench": [{"hero_id": "99", "name": "拉克丝", "win": 0.53, "grade": "A"}],
+        "mine": "67",
+        "team_comp": comp_ad,
+    })
+    assert "偏全 AD" in html and "备选建议" in html
+    eng.stop()

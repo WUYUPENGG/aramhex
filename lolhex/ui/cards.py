@@ -17,6 +17,8 @@ from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -429,10 +431,18 @@ class BuildsBoard(QWidget):
         self._mates_status_chip = _chip("待机 · 进选人自动扫描", "muted")
         mc_head.addWidget(self._mates_status_chip)
         mc_head.addStretch(1)
+        self.btn_mates_cfg = theme.mark(QPushButton("战绩源"), ghost=True)
+        self.btn_mates_cfg.setToolTip("可选：配置自定义外部战绩摘要接口与本机凭证（默认关闭，不上传队友 ID）")
+        self.btn_mates_cfg.clicked.connect(self._open_teammate_source_dialog)
+        self.btn_mates_fetch = theme.mark(QPushButton("手动查战绩"), pill=True)
+        self.btn_mates_fetch.setToolTip("使用本机已保存的外部战绩源与凭证手动拉取当前队友近期胜率与常用英雄")
+        self.btn_mates_fetch.clicked.connect(self._manual_fetch_mates)
         self.btn_mates_rescan = theme.mark(QPushButton("重扫"), ghost=True)
         self.btn_mates_rescan.clicked.connect(self.engine.rescan_teammates)
         self.btn_mates_copy = theme.mark(QPushButton("复制全部 ID"), pill=True)
         self.btn_mates_copy.clicked.connect(self._copy_mates)
+        mc_head.addWidget(self.btn_mates_cfg)
+        mc_head.addWidget(self.btn_mates_fetch)
         mc_head.addWidget(self.btn_mates_rescan)
         mc_head.addWidget(self.btn_mates_copy)
         mc_lay.addLayout(mc_head)
@@ -548,9 +558,67 @@ class BuildsBoard(QWidget):
         self._last_mates_sig = None
         self.refresh_from(self.engine.snapshot())
 
-    def _render_mates_cards(self, mates: list[dict]) -> None:
+    def _open_teammate_source_dialog(self) -> None:
+        """方向 B1：由用户手动配置外部战绩摘要接口与本机凭证（仅保存本机 config.json，默认关闭）。"""
+        s = getattr(self.engine, "settings", None)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("外部战绩源与本机凭证设置")
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+        note = theme.mark(
+            QLabel("默认仅离线记录本机标签与同队次数（方向 A）。如你自建了聚合查询服务或使用外服官方接口，"
+                   "可在此手动填写接口地址与可选凭证；凭证仅保存在本机配置文件，不上传、不记录日志。"),
+            muted=True,
+        )
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addWidget(QLabel("战绩摘要接口 URL（支持 {riot_id} 占位符，留空关闭）"))
+        url_edit = QLineEdit(getattr(s, "teammate_api_url", "") or "")
+        url_edit.setPlaceholderText("例如：http://192.168.31.159:8090/api/summoner?riot_id={riot_id}")
+        lay.addWidget(url_edit)
+        lay.addWidget(QLabel("本机鉴权 Token / Key（可选，以 Bearer 请求头发送，密码掩码显示）"))
+        tok_edit = QLineEdit(getattr(s, "teammate_api_token", "") or "")
+        tok_edit.setEchoMode(QLineEdit.Password)
+        tok_edit.setPlaceholderText("留空则不带认证头")
+        lay.addWidget(tok_edit)
+        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Reset | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Save).setText("保存")
+        btns.button(QDialogButtonBox.Reset).setText("清空关闭")
+        btns.button(QDialogButtonBox.Cancel).setText("取消")
+
+        def _do_clear():
+            url_edit.clear()
+            tok_edit.clear()
+
+        btns.button(QDialogButtonBox.Reset).clicked.connect(_do_clear)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        if dlg.exec() == QDialog.Accepted and s is not None:
+            s.teammate_api_url = url_edit.text().strip()
+            s.teammate_api_token = tok_edit.text().strip()
+            s.save()
+            self._last_mates_sig = None
+            self.refresh_from(self.engine.snapshot())
+
+    def _manual_fetch_mates(self) -> None:
+        s = getattr(self.engine, "settings", None)
+        if not teammate_profile.configured_endpoint(s):
+            self._open_teammate_source_dialog()
+            if not teammate_profile.configured_endpoint(s):
+                return
+        if hasattr(self.engine, "refresh_teammate_summaries") and self.engine.refresh_teammate_summaries(force=True):
+            self.btn_mates_fetch.setText("查询中…")
+            QTimer.singleShot(1500, lambda: self.btn_mates_fetch.setText("手动查战绩"))
+
+    def _render_mates_cards(self, mates: list[dict], *, game_lang: str = "zh_CN", api_configured: bool = False) -> None:
+        is_cn = (game_lang or "zh_CN") == "zh_CN"
         sig = (
             theme.current_mode(),
+            is_cn,
+            api_configured,
             tuple(
                 (
                     m.get("raw_name"),
@@ -568,10 +636,11 @@ class BuildsBoard(QWidget):
         self._last_mates_sig = sig
         _clear_layout(self._mates_cards_lay)
         if not mates:
-            hint = theme.mark(
-                QLabel("进入选人界面后将自动生成每位队友的独立名片，支持单人复制、本机快捷标记（同队自动记忆）与一键查战绩。"),
-                muted=True,
+            hint_txt = (
+                "进入选人界面后自动生成每位队友的独立名片：默认支持单人/全队复制与本机跨局标签记忆；"
+                + ("已配置外部战绩源，可点右上角「手动查战绩」拉取胜率。" if api_configured else "如需自动拉取胜率，可点右上角「战绩源」手动配置本机凭证与接口。")
             )
+            hint = theme.mark(QLabel(hint_txt), muted=True)
             hint.setWordWrap(True)
             self._mates_cards_lay.addWidget(hint)
             return
@@ -625,9 +694,14 @@ class BuildsBoard(QWidget):
 
             stxt = m.get("summary_text") or teammate_profile.summary_brief_text(summary)
             if alert and not stxt:
-                sub_txt = f"提醒：{alert['reason']}（点击「查战绩」可进一步核实）"
+                sub_txt = f"提醒：{alert['reason']}（可复制 ID 去掌盟/WeGame 核实）" if is_cn else f"提醒：{alert['reason']}"
             else:
-                sub_txt = stxt or (m.get("note") or "点击右侧「标记」记录本机印象，或「查战绩」一键复制并打开公开查询页")
+                default_sub = (
+                    "点击「复制」可粘贴到掌盟 / WeGame 查战绩，或点「+ 标记」做本机跨局记忆"
+                    if is_cn else
+                    "点击右侧「标记」记录本机印象，或点「OP.GG」查询外服战绩"
+                )
+                sub_txt = stxt or (m.get("note") or default_sub)
             sub_lab = theme.mark(QLabel(sub_txt), secondary=bool(stxt or alert), muted=not bool(stxt or alert))
             sub_lab.setWordWrap(True)
             info_v.addWidget(sub_lab)
@@ -639,16 +713,19 @@ class BuildsBoard(QWidget):
             btn_tag.clicked.connect(lambda _=False, rn=raw_name, tg=cur_tag: self._cycle_mate_tag(rn, tg))
             cl.addWidget(btn_tag)
 
-            btn_cp = theme.mark(QPushButton("复制"), ghost=True)
+            btn_cp = theme.mark(QPushButton("复制"), pill=is_cn, ghost=not is_cn)
             btn_cp.setCursor(Qt.PointingHandCursor)
+            btn_cp.setToolTip("复制该队友 ID（方便粘贴到掌盟 / WeGame 查询）")
             btn_cp.clicked.connect(lambda _=False, rn=raw_name, b=btn_cp: self._copy_single_mate(rn, b))
             cl.addWidget(btn_cp)
 
-            btn_web = theme.mark(QPushButton("查战绩"), pill=True)
-            btn_web.setCursor(Qt.PointingHandCursor)
-            btn_web.setToolTip("复制该队友 ID 并打开公开战绩网页")
-            btn_web.clicked.connect(lambda _=False, rn=raw_name, u=m.get("lookup_url"): self._open_mate_lookup(rn, u))
-            cl.addWidget(btn_web)
+            # 国服默认不显示查不到国服数据的 OP.GG 跳转，外服（en_US / ja_JP）才保留
+            if not is_cn:
+                btn_web = theme.mark(QPushButton("OP.GG"), pill=True)
+                btn_web.setCursor(Qt.PointingHandCursor)
+                btn_web.setToolTip("复制该队友 ID 并打开外服 OP.GG 查询页")
+                btn_web.clicked.connect(lambda _=False, rn=raw_name, u=m.get("lookup_url"): self._open_mate_lookup(rn, u))
+                cl.addWidget(btn_web)
 
             self._mates_cards_lay.addWidget(card)
 
@@ -677,7 +754,11 @@ class BuildsBoard(QWidget):
         if self._mates_status_chip.style():
             self._mates_status_chip.style().unpolish(self._mates_status_chip)
             self._mates_status_chip.style().polish(self._mates_status_chip)
-        self._render_mates_cards(mates)
+        st_cfg = snap.get("settings") or {}
+        api_on = bool(st_cfg.get("teammate_api_configured"))
+        self.btn_mates_cfg.setText("战绩源 ✓" if api_on else "战绩源")
+        self.btn_mates_fetch.setEnabled(bool(m_tuple) or not api_on)
+        self._render_mates_cards(mates, game_lang=st_cfg.get("game_lang", "zh_CN"), api_configured=api_on)
         hid = snap.get("hero_id")
         show_win = snap.get("settings", {}).get("show_winrate", True)
         enemy_rules_on = snap.get("settings", {}).get("enemy_rules", True)

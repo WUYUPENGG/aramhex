@@ -219,6 +219,9 @@ class Settings:
     shop_overlay: bool = True       # 局内商店装备框选
     enemy_rules: bool = True        # 基于敌方阵容的规则式出装提示（显式标注非统计结论）
     teammate_ocr: bool = True       # 选人左下角聊天框队友 ID 识别
+    overlay_pin_button: bool = False  # 对局中常驻显示右上角浮窗按钮（不自动隐藏）
+    teammate_api_url: str = ""      # 可选外部队友战绩摘要接口（默认空=关闭，仅存本机）
+    teammate_api_token: str = ""    # 可选外部接口本机鉴权 Token（仅存本机，不进日志）
     overlay_opacity: int = 85       # 浮窗不透明度（30–100）
     overlay_scale: float = 1.0      # 浮窗缩放倍率（0.8–1.25）
     # 玩家自己在设置里改过的项（1.1.1）：云控改默认值时不碰这些（见 cloudsettings.py）
@@ -305,6 +308,12 @@ class Settings:
         for flag in ("shop_overlay", "enemy_rules", "teammate_ocr"):
             if not isinstance(getattr(s, flag), bool):
                 setattr(s, flag, True)
+        if not isinstance(s.overlay_pin_button, bool):
+            s.overlay_pin_button = False
+        if not isinstance(s.teammate_api_url, str):
+            s.teammate_api_url = ""
+        if not isinstance(s.teammate_api_token, str):
+            s.teammate_api_token = ""
         if type(s.overlay_opacity) not in (int, float) or isinstance(s.overlay_opacity, bool):
             s.overlay_opacity = 85
         s.overlay_opacity = max(30, min(100, int(round(s.overlay_opacity))))

@@ -506,7 +506,11 @@ def champ_select_summary(cs: dict, show_win: bool = True) -> str:
     head = "待选栏"
     if mine:
         head += f"（你：{mine.get('name')} {mine.get('grade') or ''}{' ' + _pct(my_win) if show_win else ''}）"
-    return f"{head}：" + "、".join(items)
+    res = f"{head}：" + "、".join(items)
+    comp_sum = (cs.get("team_comp") or {}).get("summary")
+    if comp_sum:
+        res += f"<br><span style='color:#fbbf24'><b>{escape(comp_sum)}</b></span>"
+    return res
 
 
 class ChampSelectLayer(_Layer):
@@ -548,6 +552,11 @@ class ChampSelectLayer(_Layer):
         my_win = (mine or {}).get("win")
         better = [b for b in bench if b.get("win") is not None and my_win is not None and b["win"] > my_win]
         best = max(better, key=lambda b: b["win"]) if better else None
+        comp_picks = {
+            str(pk["hero_id"]): str(pk.get("reason") or "补位")
+            for pk in ((cs.get("team_comp") or {}).get("bench_picks") or ())
+            if isinstance(pk, dict) and pk.get("hero_id")
+        }
         # 开局英雄卡：胜率最高的那张加金框
         cards = [c for c in cs.get("cards") or [] if c.get("win") is not None]
         best_card = max(cards, key=lambda c: c["win"]) if len(cards) >= 2 else None
@@ -568,8 +577,9 @@ class ChampSelectLayer(_Layer):
                 win_txt = _pct(win) if self.show_win else ""
                 grade = s.get("grade") or ""
                 if kind == "bench":
-                    color = QColor(95, 211, 141) if s in better else QColor(215, 218, 226)
-                    r = QRect(int(x0 - 4), int(y1 + 2), int(pw + 8), int(px * 1.45))
+                    fill_reason = comp_picks.get(str(s.get("hero_id") or ""))
+                    color = QColor(95, 211, 141) if s in better else (QColor(56, 189, 248) if fill_reason else QColor(215, 218, 226))
+                    r = QRect(int(x0 - 4), int(y1 + 2), int(pw + 8), int(px * (2.55 if fill_reason else 1.45)))
                 elif kind == "cards":  # 卡片正下方
                     color = win_color(win)
                     r = QRect(int(x0 + pw * 0.07), int(y1 + 6), int(pw * 0.86), int(px * 3.0))
@@ -606,7 +616,19 @@ class ChampSelectLayer(_Layer):
                     p.setPen(color)
                     p.drawText(QRect(int(x), line.y(), fm_w.horizontalAdvance(win_txt) + 2, line.height()),
                                Qt.AlignVCenter | Qt.AlignLeft, win_txt)
-                if kind == "team":
+                if kind == "bench":
+                    fill_reason = comp_picks.get(str(s.get("hero_id") or ""))
+                    if fill_reason:
+                        if s is not best:
+                            cyan = QPen(QColor(56, 189, 248), 2)
+                            p.setPen(cyan)
+                            p.setBrush(Qt.NoBrush)
+                            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 4, 4)
+                        p.setFont(small)
+                        p.setPen(QColor(56, 189, 248))
+                        p.drawText(QRect(r.x(), line.bottom() - 1, r.width(), r.bottom() - line.bottom() + 1),
+                                   Qt.AlignHCenter | Qt.AlignTop, f"★ {fill_reason}")
+                elif kind == "team":
                     is_me = s["hero_id"] == cs.get("mine")
                     sub = f"第{s['rank']}/{s.get('total') or '?'}" if s.get("rank") else ""
                     p.setFont(small)
@@ -773,9 +795,10 @@ class ControlPanel(QWidget):
     # 半透明约 83%（Oil UI 墨石暗色卡片），不透明 100%
     PANEL_BG = {"standard": "#101318ee", "dark": "#d4111622", "solid": "#ff111622"}
     bg_picked = Signal(str)  # 详情里点了「背景」按钮：要换成的那档，主界面存设置、生效
-    STYLE_BODY = ("QWidget#body{background:%s;border:1px solid #334155;border-radius:10px}"
-                  "QFrame#ovCard{background:rgba(15,20,32,212);border:1px solid rgba(76,163,255,60);border-radius:8px}"
-                  "QFrame#ovMate{background:rgba(20,34,56,220);border:1px solid rgba(76,163,255,95);border-radius:8px}"
+    pin_toggled = Signal(bool)  # 详情里切换「常驻浮球」：对局中不自动隐藏小圆球
+    STYLE_BODY = ("QWidget#body{background:%s;border:1px solid #3b4b63;border-radius:10px}"
+                  "QFrame#ovCard{background:rgba(14,18,28,236);border:1px solid rgba(96,165,250,85);border-radius:8px}"
+                  "QFrame#ovMate{background:rgba(18,32,52,238);border:1px solid rgba(96,165,250,115);border-radius:8px}"
                   "QLabel{color:#eef2f7;font:12px 'Microsoft YaHei UI'}"
                   "QLineEdit{background:rgba(11,15,23,230);color:#eef2f7;border:1px solid #334155;border-radius:6px;padding:4px 8px}"
                   "QLineEdit:focus{border-color:#4ca3ff}"
@@ -905,13 +928,20 @@ class ControlPanel(QWidget):
         bl.addWidget(self.search_feedback)
         bl.addWidget(self.mate_bar)
         bl.addWidget(info_card)
-        # 详情的背景：点一下换下一档，只有这里能换（云控 features.overlay_bg 关了不显示）
+        # 详情的背景与常驻浮球开关
+        self.pin_btn = QPushButton()
+        self.pin_btn.setToolTip("开启后对局中右上角小圆球一直常驻显示；关闭则移到角落才浮现。")
+        self.pin_btn.clicked.connect(self._toggle_pin)
+        self._pinned_ball = bool(getattr(engine.settings, "overlay_pin_button", False))
+        self._show_pin_btn()
         self.bg_btn = QPushButton()
         self.bg_btn.setToolTip("详情的背景，点一下换：透明 → 半透明 → 不透明。\n"
                                "看不清字就换成不透明，会挡住后面的游戏画面。")
         self.bg_btn.clicked.connect(self._next_bg)
         self._show_bg_btn()
         bg_row = QHBoxLayout()
+        bg_row.setSpacing(6)
+        bg_row.addWidget(self.pin_btn)
         bg_row.addStretch(1)
         bg_row.addWidget(self.bg_btn)
         bl.addLayout(bg_row)
@@ -1146,6 +1176,19 @@ class ControlPanel(QWidget):
         self._show_bg_btn()
         self.bg_btn.setVisible(shown)
 
+    def _show_pin_btn(self) -> None:
+        self.pin_btn.setText("常驻浮球：开" if getattr(self, "_pinned_ball", False) else "常驻浮球：关")
+
+    def set_pinned_ball(self, on: bool) -> None:
+        self._pinned_ball = bool(on)
+        self._show_pin_btn()
+
+    def _toggle_pin(self) -> None:
+        self._pinned_ball = not getattr(self, "_pinned_ball", False)
+        self._show_pin_btn()
+        self.pin_toggled.emit(self._pinned_ball)
+        self.give_back_focus()
+
     def _show_bg_btn(self) -> None:
         self.bg_btn.setText("背景：" + dict(OVERLAY_BGS).get(self.bg_level, "透明"))
 
@@ -1176,7 +1219,13 @@ class ControlPanel(QWidget):
             self._reveal_until = 0.0
         if not foreground:
             return False
-        if self.expanded or (snap.get("offer") and snap.get("evaluation")) or self.pinned():
+        if (
+            self.expanded
+            or (snap.get("offer") and snap.get("evaluation"))
+            or self.pinned()
+            or snap.get("settings", {}).get("overlay_pin_button") is True
+            or bool((snap.get("shop") or {}).get("open"))
+        ):
             return True
         k = self.devicePixelRatioF() or 1.0
         size, pad = round(GAME_BUTTON * k), round(REVEAL_PAD * k)
@@ -1398,6 +1447,16 @@ class ControlPanel(QWidget):
             sk = buildview.skills_line(d, show_win)
             if sk:
                 parts.append(sk)
+            owned_live = (snap.get("shop") or {}).get("owned_items") or []
+            rec = self.engine.shop_recommendations(hid, owned_items=owned_live) if hasattr(self.engine, "shop_recommendations") else None
+            if rec:
+                st_lbl = rec.get("stage_label") or ""
+                nxt_comps = rec.get("next_components") or []
+                if nxt_comps:
+                    c_txt = " + ".join(f"{escape(c.get('name') or '')}({c['price']}g)" if c.get("price") else escape(c.get("name") or "") for c in nxt_comps[:3])
+                    target_name = escape(nxt_comps[0].get("builds_into_name") or "")
+                    prefix = f"{escape(st_lbl)} · " if st_lbl else ""
+                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}合成件</b>：{c_txt} → {target_name}</span>")
             rules = d.get("rule_adjustments") or []
             if rules and snap.get("settings", {}).get("enemy_rules", True):
                 r_names = "、".join(escape(r.get("name") or str(r.get("item_id") or "")) for r in rules[:3])
@@ -1462,6 +1521,22 @@ class Overlay:
         self.timer = QTimer()
         self.timer.timeout.connect(self._tick)
         self.timer.start(250)
+        # 商店框选快速同步定时器（90ms）：仅在开店或商店刚关闭时响应，消除关店残影
+        self._shop_timer = QTimer()
+        self._shop_timer.timeout.connect(self._tick_shop_fast)
+        self._shop_timer.start(90)
+
+    def _tick_shop_fast(self) -> None:
+        if not getattr(self, "visible", True) or getattr(self, "shop", None) is None:
+            return
+        cur_shop = self.engine.state.get("shop") if hasattr(self.engine, "state") else None
+        if not cur_shop and not self.shop.isVisible():
+            return
+        snap = self.engine.snapshot()
+        game = win.find_game_window()
+        grect = win.client_rect(game) if game else None
+        over_game = bool(grect and win.is_foreground(game))
+        self.shop.update_from(snap, grect if over_game else None, game or 0)
 
     def set_visible(self, on: bool):
         self.visible = on

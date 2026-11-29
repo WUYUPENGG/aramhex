@@ -450,6 +450,8 @@ class MainWindow(QMainWindow):
         panel = getattr(self.overlay, "panel", None)
         if hasattr(panel, "bg_picked"):
             panel.bg_picked.connect(self._bg_picked)
+        if hasattr(panel, "pin_toggled"):
+            panel.pin_toggled.connect(self._pin_overlay_toggled)
         # 1.2.0：不再有详情快捷键（不好按），只靠鼠标唤出，这里写明怎么唤出
         self.corner_hint = QLabel("按钮游戏内隐藏，鼠标移过去浮现")
         self.corner_hint.setWordWrap(True)
@@ -499,6 +501,9 @@ class MainWindow(QMainWindow):
         self.set_teammate_ocr = QCheckBox("选人时识别聊天框队友 ID")
         self.set_teammate_ocr.setChecked(getattr(s, "teammate_ocr", True))
         self.set_teammate_ocr.setToolTip("只截屏读取选人左下角聊天框并提供一键复制，不连接游戏客户端")
+        self.set_pin_overlay = QCheckBox("对局中常驻显示浮窗小圆球")
+        self.set_pin_overlay.setChecked(getattr(s, "overlay_pin_button", False))
+        self.set_pin_overlay.setToolTip("勾选后对局中右上角小圆球一直可见；不勾则移到角落才浮现")
         self.set_auto = QCheckBox("开机自动启动")
         self.set_auto.setChecked(autostart.is_enabled())
         self.set_data = QCheckBox("自动获取最新海克斯数据（建议开启）")
@@ -525,16 +530,17 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_shop_overlay, 6, 1)
         g.addWidget(self.set_enemy_rules, 7, 1)
         g.addWidget(self.set_teammate_ocr, 8, 1)
-        g.addWidget(self.set_auto, 9, 1)
-        g.addWidget(self.set_data, 10, 1)
-        g.addWidget(self.set_usage, 11, 1)
-        g.addWidget(self.badge_preview, 5, 2, 6, 1, Qt.AlignTop | Qt.AlignRight)
+        g.addWidget(self.set_pin_overlay, 9, 1)
+        g.addWidget(self.set_auto, 10, 1)
+        g.addWidget(self.set_data, 11, 1)
+        g.addWidget(self.set_usage, 12, 1)
+        g.addWidget(self.badge_preview, 5, 2, 7, 1, Qt.AlignTop | Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
         for combo in (self.set_lang, self.set_corner, self.set_badge):
             combo.currentIndexChanged.connect(self._settings_edited)
         self.set_theme.currentIndexChanged.connect(self._theme_edited)
-        for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_data, self.set_usage):
+        for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_pin_overlay, self.set_data, self.set_usage):
             box.toggled.connect(self._settings_edited)
         self.set_auto.toggled.connect(self._autostart_edited)
         self.set_hotkey.keySequenceChanged.connect(self._hotkey_edited)
@@ -550,11 +556,11 @@ class MainWindow(QMainWindow):
         self.btn_rank.clicked.connect(self._query_rank)
         rrow.addWidget(self.rank_input, 1)
         rrow.addWidget(self.btn_rank)
-        g.addWidget(label("我的水平"), 12, 0)
-        g.addLayout(rrow, 12, 1, 1, 2)
+        g.addWidget(label("我的水平"), 13, 0)
+        g.addLayout(rrow, 13, 1, 1, 2)
         self.rank_result = QLabel()
         self.rank_result.setWordWrap(True)
-        g.addWidget(self.rank_result, 13, 1, 1, 2)
+        g.addWidget(self.rank_result, 14, 1, 1, 2)
         self._show_rank(s.my_rank)
         self._rank_worker = None
         outer.addStretch(1)
@@ -1032,6 +1038,13 @@ class MainWindow(QMainWindow):
         self.overlay.apply_bg()
         self._write_settings()
 
+    def _pin_overlay_toggled(self, on: bool) -> None:
+        """详情里点了「常驻浮球」：同步设置页勾选框并保存。"""
+        self.engine.settings.set_by_user("overlay_pin_button", bool(on))
+        if hasattr(self, "set_pin_overlay"):
+            _set_checked_quietly(self.set_pin_overlay, bool(on))
+        self._write_settings()
+
     def _autostart_edited(self, on: bool) -> None:
         try:
             autostart.set_enabled(on)
@@ -1064,6 +1077,12 @@ class MainWindow(QMainWindow):
             s.set_by_user("enemy_rules", self.set_enemy_rules.isChecked())
         if hasattr(self, "set_teammate_ocr"):
             s.set_by_user("teammate_ocr", self.set_teammate_ocr.isChecked())
+        if hasattr(self, "set_pin_overlay"):
+            pin_on = self.set_pin_overlay.isChecked()
+            s.set_by_user("overlay_pin_button", pin_on)
+            panel = getattr(self.overlay, "panel", None)
+            if hasattr(panel, "set_pinned_ball"):
+                panel.set_pinned_ball(pin_on)
         if rules_changed:
             self._panel_hero = None
             if self.isVisible():

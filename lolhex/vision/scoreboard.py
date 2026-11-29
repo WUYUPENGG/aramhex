@@ -1,0 +1,283 @@
+"""模块 C2：局内 Tab / O 记分板识别（10 人头像 + 6 格出装 + 敌方 KDA，跨帧增量融合）。
+
+坐标与性能设计：
+- 严格按国服 4K（3840×2160）实机 `计分板.png` 校准到 1920×1080 基准，经 `shop.resolve_box(..., anchor="center")`
+  自动适配 16:9（1080p/2K/4K）、16:10 笔记本、21:9/32:9 超宽屏；
+- 顶栏外观门控 `<0.3ms`（兼容 SDR 深青蓝与 Windows HDR 泛灰冷色面板），平时未按 Tab 零开销；
+- 10 个圆形英雄头像走 `IconBank` 向量点乘（~1ms），60 格装备走 `ItemIconBank.classify_batch()` 单次 BLAS 矩阵乘（~2ms）；
+- `ScoreboardTracker` 跨多次按 Tab 增量保留已确认英雄/装备/KDA，战争迷雾 `?` 或短暂 OCR 失败绝不清空已有可信数据。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from . import shop
+
+log = logging.getLogger(__name__)
+
+REF_W, REF_H = 1920, 1080
+_KDA_RE = re.compile(r"(\d{1,2})\s*[/|\\]\s*(\d{1,2})\s*[/|\\]\s*(\d{1,2})")
+
+
+def _r(x0: float, y0: float, x1: float, y1: float) -> tuple[float, float, float, float]:
+    return (x0 / REF_W, y0 / REF_H, x1 / REF_W, y1 / REF_H)
+
+
+@dataclass(frozen=True)
+class ScoreboardLayout:
+    """Tab 记分板 1920×1080 基准归一化坐标（由实机 4K 计分板校准，左右对称偏移 +537px）。"""
+
+    header_box: tuple[float, float, float, float]
+    ally_portraits: tuple[tuple[float, float, float, float], ...]
+    enemy_portraits: tuple[tuple[float, float, float, float], ...]
+    ally_kda: tuple[tuple[float, float, float, float], ...]
+    enemy_kda: tuple[tuple[float, float, float, float], ...]
+    ally_items: tuple[tuple[tuple[float, float, float, float], ...], ...]
+    enemy_items: tuple[tuple[tuple[float, float, float, float], ...], ...]
+
+
+def default_layout() -> ScoreboardLayout:
+    """国服 4K 实机校准的 1920×1080 记分板布局（行距 76px，敌方列相对我方列严格 +537px）。"""
+    header = _r(410, 240, 1510, 298)
+    row_ys = (343.0, 419.0, 495.0, 571.0, 647.0)
+    dx_enemy = 537.0
+    p_half = 23.0  # 46×46 圆形英雄头像
+    ally_p = tuple(_r(517.0 - p_half, yc - p_half, 517.0 + p_half, yc + p_half) for yc in row_ys)
+    enemy_p = tuple(_r(517.0 + dx_enemy - p_half, yc - p_half, 517.0 + dx_enemy + p_half, yc + p_half) for yc in row_ys)
+
+    ally_k = tuple(_r(615.0, yc - 16.0, 700.0, yc + 16.0) for yc in row_ys)
+    enemy_k = tuple(_r(615.0 + dx_enemy, yc - 16.0, 700.0 + dx_enemy, yc + 16.0) for yc in row_ys)
+
+    # 每行 6 格装备（34×34，步长 34px，垂直中心 yc + 8）
+    i_half = 17.0
+    ally_i = tuple(
+        tuple(_r(732.0 + k * 34.0 - i_half, yc + 8.0 - i_half, 732.0 + k * 34.0 + i_half, yc + 8.0 + i_half) for k in range(6))
+        for yc in row_ys
+    )
+    enemy_i = tuple(
+        tuple(
+            _r(732.0 + dx_enemy + k * 34.0 - i_half, yc + 8.0 - i_half, 732.0 + dx_enemy + k * 34.0 + i_half, yc + 8.0 + i_half)
+            for k in range(6)
+        )
+        for yc in row_ys
+    )
+    return ScoreboardLayout(
+        header_box=header,
+        ally_portraits=ally_p,
+        enemy_portraits=enemy_p,
+        ally_kda=ally_k,
+        enemy_kda=enemy_k,
+        ally_items=ally_i,
+        enemy_items=enemy_i,
+    )
+
+
+DEFAULT_LAYOUT = default_layout()
+
+
+def _crop(img, box: tuple[float, float, float, float]):
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = shop.resolve_box(box, w, h, anchor="center")
+    return img[y0:y1, x0:x1]
+
+
+def looks_like_scoreboard_chrome_crop(crop) -> bool:
+    """<0.3ms 记分板顶栏外观初筛（兼容 SDR 深青蓝与 Windows HDR 泛白帧）。"""
+    if crop is None or getattr(crop, "size", 0) == 0:
+        return False
+    small = cv2.resize(crop, (64, 12), interpolation=cv2.INTER_AREA)
+    med = np.median(small.reshape(-1, 3), axis=0)
+    b, g, r = float(med[0]), float(med[1]), float(med[2])
+    lum_max = max(b, g, r)
+    # 实机记分板顶栏中位 BGR 约 (43, 33, 14)，明显偏青蓝且非常均匀
+    sample = crop[::2, ::2] if min(crop.shape[:2]) >= 16 else crop
+    gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g_med = float(np.median(gray))
+    mad = float(np.median(np.abs(gray - g_med)))
+    if lum_max <= 95.0 and b + 6.0 >= r and mad <= 18.0:
+        return True
+    if 95.0 < lum_max <= 165.0 and b + 4.0 >= r and abs(b - g) <= 28.0:
+        return float(gray.std()) <= 40.0 and mad <= 16.0
+    return False
+
+
+def is_scoreboard_open(img, layout: ScoreboardLayout = DEFAULT_LAYOUT) -> bool:
+    if img is None or getattr(img, "size", 0) == 0:
+        return False
+    return looks_like_scoreboard_chrome_crop(_crop(img, layout.header_box))
+
+
+def parse_kda(text: str | None) -> tuple[int, int, int] | None:
+    """解析单行 KDA 文本（如 '12/3/8'），容忍空格与常见 O/0、l/1 误读。"""
+    if not text:
+        return None
+    cleaned = str(text).strip().translate(str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "｜": "|"}))
+    m = _KDA_RE.search(cleaned)
+    if not m:
+        return None
+    k, d, a = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if k > 99 or d > 99 or a > 99:
+        return None
+    return (k, d, a)
+
+
+def compute_threat_score(kills: int, deaths: int, assists: int, n_items: int = 0) -> tuple[float, bool]:
+    """根据 KDA 与成装数评估单个敌方单位的发育威胁分与是否「发育领先/杀穿」。"""
+    kda_ratio = (kills + assists * 0.5) / max(1, deaths)
+    kill_lead = kills - deaths
+    score = round(kills * 1.2 + assists * 0.35 - deaths * 0.8 + n_items * 0.4, 2)
+    fed = (kills >= 6 and kill_lead >= 3) or (kills >= 5 and kda_ratio >= 4.0) or (kills >= 9 and kill_lead >= 1)
+    return score, fed
+
+
+def read_scoreboard(
+    img,
+    hero_bank,
+    item_bank=None,
+    *,
+    kda_reader=None,
+    layout: ScoreboardLayout = DEFAULT_LAYOUT,
+    skip_chrome_gate: bool = False,
+    min_heroes: int = 3,
+) -> dict:
+    """从游戏截图读取 Tab 记分板：双方 5 人头像、装备格与敌方 KDA。"""
+    if img is None or getattr(img, "size", 0) == 0:
+        return {"open": False, "allies": [], "enemies": []}
+    if not skip_chrome_gate and not is_scoreboard_open(img, layout):
+        return {"open": False, "allies": [], "enemies": []}
+
+    def _scan_side(portrait_boxes, item_rows, kda_boxes, *, read_kda: bool) -> list[dict]:
+        rows: list[dict] = []
+        # 批量一次识别 5×6=30 个装备格（~1.5ms）
+        flat_crops = [_crop(img, b) for row in item_rows for b in row]
+        flat_matches = item_bank.classify_batch(flat_crops) if (item_bank is not None and len(item_bank)) else [None] * len(flat_crops)
+        for idx in range(5):
+            hid = None
+            h_score = 0.0
+            if hero_bank is not None and idx < len(portrait_boxes):
+                m = hero_bank.classify(_crop(img, portrait_boxes[idx]))
+                if m.sure:
+                    hid = str(m.hero_id)
+                    h_score = round(float(m.score), 3)
+            items: list[str] = []
+            seen_it: set[str] = set()
+            row_matches = flat_matches[idx * 6 : (idx + 1) * 6]
+            for im in row_matches:
+                if im is not None and im.sure and im.item_id not in seen_it:
+                    seen_it.add(im.item_id)
+                    items.append(str(im.item_id))
+            kda_tuple = None
+            if read_kda and kda_reader is not None and idx < len(kda_boxes):
+                try:
+                    raw_kda = kda_reader(_crop(img, kda_boxes[idx]))
+                    txt = raw_kda[0] if isinstance(raw_kda, tuple) else raw_kda
+                    kda_tuple = parse_kda(txt)
+                except Exception:
+                    kda_tuple = None
+            threat = 0.0
+            fed = False
+            if kda_tuple is not None:
+                threat, fed = compute_threat_score(kda_tuple[0], kda_tuple[1], kda_tuple[2], len(items))
+            rows.append({
+                "slot": idx,
+                "hero_id": hid,
+                "hero_score": h_score,
+                "items": items,
+                "kda": list(kda_tuple) if kda_tuple is not None else None,
+                "kills": kda_tuple[0] if kda_tuple is not None else None,
+                "deaths": kda_tuple[1] if kda_tuple is not None else None,
+                "assists": kda_tuple[2] if kda_tuple is not None else None,
+                "threat_score": threat,
+                "fed": fed,
+            })
+        return rows
+
+    allies = _scan_side(layout.ally_portraits, layout.ally_items, layout.ally_kda, read_kda=False)
+    enemies = _scan_side(layout.enemy_portraits, layout.enemy_items, layout.enemy_kda, read_kda=True)
+    recognized_heroes = sum(1 for r in (*allies, *enemies) if r["hero_id"])
+    recognized_kdas = sum(1 for r in enemies if r["kda"] is not None)
+    if recognized_heroes < min_heroes and recognized_kdas < 3:
+        return {"open": False, "allies": [], "enemies": []}
+    return {
+        "open": True,
+        "allies": allies,
+        "enemies": enemies,
+        "enemy_ids": [r["hero_id"] for r in enemies if r["hero_id"]],
+        "ally_ids": [r["hero_id"] for r in allies if r["hero_id"]],
+    }
+
+
+class ScoreboardTracker:
+    """跨帧增量合并 Tab 记分板结果：迷雾 `?` 或单帧 OCR 失败绝不覆盖已确认数据。"""
+
+    def __init__(self):
+        self._allies: dict[int, dict] = {}
+        self._enemies: dict[int, dict] = {}
+        self._frames = 0
+
+    def reset(self) -> None:
+        self._allies.clear()
+        self._enemies.clear()
+        self._frames = 0
+
+    def _merge_row(self, bucket: dict[int, dict], row: dict) -> None:
+        slot = int(row.get("slot", 0))
+        prev = bucket.get(slot)
+        if prev is None:
+            bucket[slot] = dict(row)
+            return
+        merged = dict(prev)
+        # 英雄 ID：高分或首次补全才更新，不因战争迷雾 None 被抹掉
+        if row.get("hero_id") and (not prev.get("hero_id") or float(row.get("hero_score") or 0.0) >= float(prev.get("hero_score") or 0.0)):
+            merged["hero_id"] = row["hero_id"]
+            merged["hero_score"] = row.get("hero_score", 0.0)
+        # 装备：有识别到非空列表时更新（出装会随合成替换）
+        if row.get("items"):
+            merged["items"] = list(row["items"])
+        # KDA：只要本帧解析出有效三元组就更新，解析失败保留上一帧
+        if row.get("kda") is not None:
+            k, d, a = row["kda"]
+            merged["kda"] = [k, d, a]
+            merged["kills"], merged["deaths"], merged["assists"] = k, d, a
+            threat, fed = compute_threat_score(k, d, a, len(merged.get("items") or ()))
+            merged["threat_score"] = threat
+            merged["fed"] = fed
+        bucket[slot] = merged
+
+    def observe(self, raw: dict) -> dict | None:
+        if not isinstance(raw, dict) or not raw.get("open"):
+            return None
+        self._frames += 1
+        for r in raw.get("allies") or ():
+            self._merge_row(self._allies, r)
+        for r in raw.get("enemies") or ():
+            self._merge_row(self._enemies, r)
+        return self.snapshot()
+
+    def snapshot(self) -> dict | None:
+        if self._frames == 0:
+            return None
+        allies = [dict(self._allies[i]) for i in sorted(self._allies)]
+        enemies = [dict(self._enemies[i]) for i in sorted(self._enemies)]
+        enemy_ids: list[str] = []
+        seen: set[str] = set()
+        for r in enemies:
+            hid = r.get("hero_id")
+            if hid and hid not in seen:
+                seen.add(hid)
+                enemy_ids.append(str(hid))
+        ally_ids = [str(r["hero_id"]) for r in allies if r.get("hero_id")]
+        return {
+            "source": "scoreboard_ocr",
+            "frames": self._frames,
+            "allies": allies,
+            "enemies": enemies,
+            "enemy_ids": enemy_ids,
+            "ally_ids": ally_ids,
+        }

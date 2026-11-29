@@ -24,10 +24,49 @@ ROLE_CN = {
 }
 
 
-def enemy_profile(store, enemy_ids: list[str] | None, source: str = "manual") -> dict | None:
-    """将最多 5 个敌方英雄整理为定位画像与伤害/坦度占比，供前端可视化和规则引擎消费。"""
+def _items_damage_bias(item_ids: list[str], item_meta: dict) -> str | None:
+    """根据敌方在记分板已出装备判断其真实出装方向（如 AP 卡莎、AD 凯南、肉卡尔玛）。"""
+    if not item_ids or not isinstance(item_meta, dict):
+        return None
+    ap_pts = ad_pts = tank_pts = 0
+    for iid in item_ids:
+        meta = item_meta.get(str(iid))
+        if not isinstance(meta, dict):
+            continue
+        types = set(meta.get("types") or ())
+        if "SpellDamage" in types:
+            ap_pts += 2 if meta.get("category") == "complete_equipment" else 1
+        if types & {"Damage", "CriticalStrike", "ArmorPenetration", "AttackSpeed"}:
+            ad_pts += 2 if meta.get("category") == "complete_equipment" else 1
+        if types & {"Armor", "SpellBlock"} and not (types & {"SpellDamage", "Damage", "CriticalStrike"}):
+            tank_pts += 2 if meta.get("category") == "complete_equipment" else 1
+    if ap_pts >= 2 and ap_pts > ad_pts:
+        return "ap"
+    if ad_pts >= 2 and ad_pts > ap_pts:
+        return "ad"
+    if tank_pts >= 2 and tank_pts >= max(ap_pts, ad_pts):
+        return "tank"
+    return None
+
+
+def enemy_profile(
+    store,
+    enemy_ids: list[str] | None,
+    source: str = "manual",
+    *,
+    scoreboard: dict | None = None,
+) -> dict | None:
+    """将最多 5 个敌方英雄整理为定位画像与伤害/坦度占比；若含记分板实时 KDA/出装则叠加动态威胁。"""
     if not enemy_ids:
         return None
+    sb_by_hero: dict[str, dict] = {}
+    if isinstance(scoreboard, dict):
+        for r in scoreboard.get("enemies") or ():
+            if isinstance(r, dict) and r.get("hero_id"):
+                sb_by_hero[str(r["hero_id"])] = r
+    ds = getattr(store, "dataset", None)
+    item_meta = ds.optional_table("item_metadata.json") if ds is not None and hasattr(ds, "optional_table") else {}
+
     heroes: list[dict] = []
     seen: set[str] = set()
     for raw in enemy_ids:
@@ -39,11 +78,21 @@ def enemy_profile(store, enemy_ids: list[str] | None, source: str = "manual") ->
         seen.add(hid)
         h = (getattr(store, "heroes", None) or {}).get(hid) or {"id": hid, "name": hid, "roles": []}
         roles = [str(r) for r in (h.get("roles") or []) if r]
+        sb_row = sb_by_hero.get(hid) or {}
+        equipped = list(sb_row.get("items") or ())
+        kda = sb_row.get("kda")
+        fed = bool(sb_row.get("fed"))
+        item_bias = _items_damage_bias(equipped, item_meta)
         heroes.append({
             "hero_id": hid,
             "name": h.get("name") or hid,
             "nick": h.get("nick") or "",
             "roles": roles,
+            "items": equipped,
+            "kda": kda,
+            "fed": fed,
+            "threat_score": float(sb_row.get("threat_score") or 0.0),
+            "item_bias": item_bias,
         })
         if len(heroes) >= 5:
             break
@@ -55,20 +104,38 @@ def enemy_profile(store, enemy_ids: list[str] | None, source: str = "manual") ->
     ad_heroes: list[str] = []
     tank_heroes: list[str] = []
     support_heroes: list[str] = []
+    fed_ap: list[dict] = []
+    fed_ad: list[dict] = []
 
     for h in heroes:
         rset = set(h["roles"])
         for r in rset:
             if r in counts:
                 counts[r] += 1
-        if "mage" in rset:
+        bias = h.get("item_bias")
+        is_ap = (bias == "ap") or (bias is None and "mage" in rset)
+        is_ad = (bias == "ad") or (bias is None and (bool(rset & {"marksman", "assassin"}) or ("fighter" in rset and "mage" not in rset)))
+        is_tank = (bias == "tank") or ("tank" in rset)
+        if is_ap:
             ap_heroes.append(h["name"])
-        if rset & {"marksman", "assassin"} or ("fighter" in rset and "mage" not in rset):
+        if is_ad:
             ad_heroes.append(h["name"])
-        if "tank" in rset:
+        if is_tank:
             tank_heroes.append(h["name"])
         if "support" in rset:
             support_heroes.append(h["name"])
+        if h.get("fed"):
+            kda_str = "/".join(str(x) for x in h["kda"]) if isinstance(h.get("kda"), (list, tuple)) and len(h["kda"]) == 3 else ""
+            entry = {"hero_id": h["hero_id"], "name": h["name"], "kda": kda_str, "threat_score": h["threat_score"]}
+            if is_ad and not is_ap:
+                fed_ad.append(entry)
+            elif is_ap:
+                fed_ap.append(entry)
+            elif is_ad:
+                fed_ad.append(entry)
+
+    fed_ad.sort(key=lambda x: -x["threat_score"])
+    fed_ap.sort(key=lambda x: -x["threat_score"])
 
     ap_w = len(ap_heroes)
     ad_w = len(ad_heroes)
@@ -77,6 +144,10 @@ def enemy_profile(store, enemy_ids: list[str] | None, source: str = "manual") ->
     total_w = max(1, ap_w + ad_w + tank_w + sup_w)
 
     tags: list[str] = []
+    if fed_ad:
+        tags.append(f"物理核心发育({fed_ad[0]['name']})")
+    if fed_ap:
+        tags.append(f"法系核心发育({fed_ap[0]['name']})")
     if ap_w >= 3:
         tags.append("高法伤")
     if ad_w >= 3:
@@ -98,6 +169,8 @@ def enemy_profile(store, enemy_ids: list[str] | None, source: str = "manual") ->
             "ap_heroes": ap_heroes,
             "ad_heroes": ad_heroes,
             "tank_heroes": tank_heroes,
+            "fed_ad_threats": fed_ad,
+            "fed_ap_threats": fed_ap,
             "ratios": {
                 "ap": round(ap_w / total_w, 3),
                 "ad": round(ad_w / total_w, 3),
@@ -135,14 +208,32 @@ def recommend_rule_items(
     bias = _hero_damage_bias(hero_roles or [])
 
     rules: list[tuple[str, tuple[str, ...], str]] = []
-    if prof.get("ap_count", 0) >= 3:
+    fed_ad = prof.get("fed_ad_threats") or []
+    fed_ap = prof.get("fed_ap_threats") or []
+    if fed_ad:
+        top = fed_ad[0]
+        kda_part = f"({top['kda']})" if top.get("kda") else ""
+        rules.append((
+            "enemy_fed_ad",
+            ("Armor",),
+            f"敌方物理核心 {top['name']}{kda_part} 发育领先，建议提前补护甲/保命",
+        ))
+    if fed_ap:
+        top = fed_ap[0]
+        kda_part = f"({top['kda']})" if top.get("kda") else ""
+        rules.append((
+            "enemy_fed_ap",
+            ("SpellBlock", "MagicResist"),
+            f"敌方法系核心 {top['name']}{kda_part} 发育领先，建议提前补魔抗",
+        ))
+    if prof.get("ap_count", 0) >= 3 and not fed_ap:
         names = "、".join((prof.get("ap_heroes") or [])[:4])
         rules.append((
             "enemy_ap_heavy",
             ("SpellBlock", "MagicResist"),
             f"敌方法师定位 {prof['ap_count']} 人（{names}），建议在常出装备中提前考虑魔抗",
         ))
-    if prof.get("ad_count", 0) >= 3:
+    if prof.get("ad_count", 0) >= 3 and not fed_ad:
         names = "、".join((prof.get("ad_heroes") or [])[:4])
         rules.append((
             "enemy_ad_heavy",

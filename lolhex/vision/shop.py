@@ -105,10 +105,12 @@ class ShopLayout:
     grid_boxes: tuple[tuple[float, float, float, float], ...]
     inventory_boxes: tuple[tuple[float, float, float, float], ...]
     grid_region: tuple[float, float, float, float] | None = None
+    recommended_boxes: tuple[tuple[float, float, float, float], ...] = ()
+    popular_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 def default_layout() -> ShopLayout:
-    """按国服实机截图校准的 1920×1080 基准商店与底部 6 格装备栏布局。"""
+    """按国服实机截图校准的 1920×1080 基准商店与底部 6 格装备栏布局（同时支持「所有物品」与「推荐」页）。"""
     # 商店顶栏标签区：「推荐 | 所有物品 | 配装方案」
     anchor = _r(336, 70, 998, 124)
     # 商店主商品列表区域（用于滚动无关的动态行列网格检测）
@@ -119,6 +121,10 @@ def default_layout() -> ShopLayout:
         for row in range(3)
         for col in range(4)
     )
+    # 「推荐」页 3 张大推荐卡（实机 4K 校准：80×80，中心 x=526/725/924，y=348）
+    rec_cards = tuple(_r(xc - 40.0, 348.0 - 40.0, xc + 40.0, 348.0 + 40.0) for xc in (526.0, 725.0, 924.0))
+    # 「推荐」页底部「常规配装」9 格横排（实机 4K 校准：40×40，x=454..986 步长 66.5px，y=712.5）
+    pop_row = tuple(_r(454.0 + k * 66.5 - 20.0, 712.5 - 20.0, 454.0 + k * 66.5 + 20.0, 712.5 + 20.0) for k in range(9))
     # 底部 HUD 6 格已购装备栏（2×3，4K 实机 6/6 @ 0.93–0.97 校准）
     inv_xs = (1131.5, 1180.5, 1230.5)
     inv_ys = (948.5, 993.5)
@@ -127,7 +133,14 @@ def default_layout() -> ShopLayout:
         for y in inv_ys
         for x in inv_xs
     )
-    return ShopLayout(anchor_box=anchor, grid_boxes=grid, inventory_boxes=inv, grid_region=grid_region)
+    return ShopLayout(
+        anchor_box=anchor,
+        grid_boxes=grid,
+        inventory_boxes=inv,
+        grid_region=grid_region,
+        recommended_boxes=rec_cards,
+        popular_boxes=pop_row,
+    )
 
 
 DEFAULT_LAYOUT = default_layout()
@@ -584,6 +597,14 @@ def read_shop(
                 tc0 = time.perf_counter()
                 slots = _scan_boxes(dyn_boxes, "shop_dyn", anchor="raw")
                 t_cls_ms += (time.perf_counter() - tc0) * 1000.0
+        # 「推荐」页含 3 张 80×80 大推荐卡 + 底部 9 格「常规配装」，当常规网格未覆盖整页时补扫
+        if len(slots) < 12 and (layout.recommended_boxes or layout.popular_boxes):
+            tc0 = time.perf_counter()
+            rec_all = tuple(layout.recommended_boxes) + tuple(layout.popular_boxes)
+            rec_slots = _scan_boxes(rec_all, "shop_rec", anchor="center")
+            t_cls_ms += (time.perf_counter() - tc0) * 1000.0
+            if len(rec_slots) >= len(slots):
+                slots = rec_slots
         if len(slots) < 2 and layout.grid_boxes:
             tc0 = time.perf_counter()
             slots = _scan_boxes(layout.grid_boxes, "shop_grid", anchor="center")
