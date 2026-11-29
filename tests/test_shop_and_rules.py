@@ -164,3 +164,73 @@ def test_enemy_rules_excludes_non_shop_quest_items_like_golden_spatula(tmp_path)
     ids = {r["item_id"] for r in recs["rule_adjustments"]}
     assert "994403" not in ids
     assert "228002" not in ids
+
+
+def test_staged_build_and_offline_component_synthesis(tmp_path):
+    eng = _real_engine(tmp_path)
+    # 离线反查 黯炎火炬(2503) 的直属合成小件：遗失的章节(3802, 1200g) 与 命定灰烬(2508, 900g)
+    comps = eng.store.item_components("2503")
+    comp_ids = [c["item_id"] for c in comps]
+    assert "3802" in comp_ids and "2508" in comp_ids
+    assert comps[0]["price"] >= comps[-1]["price"]
+
+    # Stage 0：开局 0 装备 → 出门阶段 + 给出出门装与首件直属合成件
+    r0 = eng.shop_recommendations("103", owned_items=[])
+    assert r0 is not None
+    assert r0["build_stage"] == "start" and r0["stage_label"] == "出门阶段"
+    assert r0["starter_ids"]
+    r0_comp_ids = [c["item_id"] for c in r0["next_components"]]
+    assert "3802" in r0_comp_ids and "2508" in r0_comp_ids
+
+    # 买了 遗失的章节(3802) 后 → 进入首件合成阶段，仅提示剩余未购合成件 命定灰烬(2508)
+    r_mid = eng.shop_recommendations("103", owned_items=["3802"])
+    assert r_mid["build_stage"] == "core_1" and r_mid["stage_label"] == "首件合成"
+    mid_comp_ids = [c["item_id"] for c in r_mid["next_components"]]
+    assert "3802" not in mid_comp_ids and "2508" in mid_comp_ids
+
+    # 合成完第 1 件(2503) → 推进至二件合成(4645 影焰)，合成件切换为无用大棒(1058)与海克斯科技发电机(3145)
+    r2 = eng.shop_recommendations("103", owned_items=["2503"])
+    assert r2["build_stage"] == "core_2" and r2["next_recommended_id"] == "4645"
+    r2_comp_ids = [c["item_id"] for c in r2["next_components"]]
+    assert "1058" in r2_comp_ids and "3145" in r2_comp_ids
+
+    # 三件核心齐备 → 进入后期补强阶段
+    core3 = [x["item_id"] for x in r0["items"][:3]]
+    r_late = eng.shop_recommendations("103", owned_items=core3)
+    assert r_late["build_stage"] == "late" and r_late["stage_label"] == "后期补强"
+
+
+def test_mainwindow_collapses_hero_header_on_ranking_and_settings(tmp_path):
+    import os
+    from types import SimpleNamespace
+    import pytest
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    from lolhex.ui import mainwindow
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    eng = _real_engine(tmp_path)
+    w = mainwindow.MainWindow(eng, SimpleNamespace(set_visible=lambda *a: None))
+    try:
+        w.show()
+        w.tabs.setCurrentIndex(0)
+        app.processEvents()
+        assert w._hero_header_box.isVisible() and w.search.isVisible() and w.band_box.isVisible()
+
+        w.tabs.setCurrentIndex(3)  # 英雄排行
+        app.processEvents()
+        assert not w._hero_header_box.isVisible() and w.search.isVisible() and w.band_box.isVisible()
+
+        w.tabs.setCurrentIndex(2)  # 设置
+        app.processEvents()
+        assert not w._hero_header_box.isVisible() and w.search.isVisible() and w.band_box.isVisible()
+
+        w.tabs.setCurrentIndex(1)  # 海克斯选择
+        app.processEvents()
+        assert w._hero_header_box.isVisible() and w.search.isVisible() and w.band_box.isVisible()
+    finally:
+        w.hide()
+        w.deleteLater()
+        eng.stop()
+        app.processEvents()

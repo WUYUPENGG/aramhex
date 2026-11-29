@@ -13,6 +13,7 @@ import logging
 from collections import Counter
 
 from .portraits import IconBank
+from .shop import resolve_box
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +36,8 @@ ENEMY_NAMES: tuple[tuple[float, float, float, float], ...] = tuple(
 
 def _crop(img, box: tuple[float, float, float, float]):
     h, w = img.shape[:2]
-    x0, y0, x1, y1 = box
-    return img[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+    x0, y0, x1, y1 = resolve_box(box, w, h, anchor="center")
+    return img[y0:y1, x0:x1]
 
 
 def read_enemies(

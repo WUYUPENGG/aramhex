@@ -72,7 +72,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 8. 测试包**默认只出便携版**：安装包的 AppId 和官方版相同（`packaging/LolHex.iss:14`），
    装上去会被当成官方版升级。要验安装流程才用 Run workflow 取消勾选。
 9. 测试完整跑法（本机）：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q`，
-   期望 `1280 passed, 18 skipped`（18 = Windows-only；原 6 个字体度量测试已随 `overlay.py` 1px 截断修复解锁通过）。
+   期望 `1288 passed, 18 skipped`（18 = Windows-only；原 6 个字体度量测试已随 `overlay.py` 1px 截断修复解锁通过）。
 
 ## 3. 环境事实（别踩）
 
@@ -109,7 +109,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 事 | 卡在谁 |
 |---|---|
-| 改名、换图标、安装包 AppId | 暂定新名：**海斗帮手**（界面/托盘/单实例锁已切换）；图标暂用**布隆竖大拇指方案 A 初版**（已替换 `lolhex.ico`/`icon.png`，**待生图模型额度恢复后按「六角海克斯冰盾构图 + 乌黑浓密八字胡/黑浓眉 + 原皮赤膊肌肉斜挎棕皮带 + 棕色皮护腕竖大拇指」重绘替换终稿**）；正式发版前同步换独立安装包 `AppId` |
+| 改名、换图标、安装包 AppId | 暂定新名：**海斗帮手**（界面/托盘/单实例锁已切换）；图标已定稿为**布隆原皮竖大拇指终稿（六角海克斯冰盾 + 乌黑八字胡/黑浓眉 + 赤膊肌肉斜挎棕皮带 + 棕皮护腕竖大拇指）**并更新 `lolhex.ico`/`icon.png`；正式发版前同步换独立安装包 `AppId` |
 | 界面重构（深浅色、布局） | 进行中（已完成组件化卡片、英雄排行页、返回键、海克斯图标；后续继续打磨更彻底的苹果风与细化敌方阵容规则） |
 | 数据镜像（`lolhex/data/public.py` 的 `DATA_SOURCES`） | 等用户定放哪（NAS 合适） |
 | `release.yml` 恢复「打包并发布」 | 改名之后 |

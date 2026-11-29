@@ -10,11 +10,13 @@ from __future__ import annotations
 import base64
 from functools import lru_cache
 from html import escape
+import webbrowser
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import teammate_profile
 from ..data.icons import bundled_icons
 from ..vision import portraits
 from . import theme
@@ -353,7 +356,7 @@ class BuildsBoard(QWidget):
         self._last_sig = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 14)
+        root.setContentsMargins(0, 2, 2, 6)
         root.setSpacing(12)
 
         # 1) 动态主区（未选英雄引导 / 已选英雄核心三件 + 技能/鞋/出门装 + 商店单件网）
@@ -415,14 +418,14 @@ class BuildsBoard(QWidget):
         ec_lay.addWidget(self._enemy_rules_box)
         root.addWidget(self.enemy_card)
 
-        # 3) 常驻：选人队友 ID 识别卡（平时可见状态，进入选人界面自动填充，可微调并一键复制）
+        # 3) 常驻：选人队友名片卡（独立名片 + 单人/全队复制 + 快捷本机标签 + 一键查战绩 + 可选外部摘要）
         self.mates_card = _frame("card")
         mc_lay = QVBoxLayout(self.mates_card)
         mc_lay.setContentsMargins(14, 10, 14, 10)
         mc_lay.setSpacing(8)
         mc_head = QHBoxLayout()
         mc_head.setSpacing(8)
-        mc_head.addWidget(QLabel("<b style='font-size:14px'>选人队友 ID 识别</b>"))
+        mc_head.addWidget(QLabel("<b style='font-size:14px'>选人队友名片与近况标签</b>"))
         self._mates_status_chip = _chip("待机 · 进选人自动扫描", "muted")
         mc_head.addWidget(self._mates_status_chip)
         mc_head.addStretch(1)
@@ -436,7 +439,14 @@ class BuildsBoard(QWidget):
         self.mates_edit = QLineEdit()
         self.mates_edit.setPlaceholderText("进入大乱斗选人后自动读取左下角聊天框队友 ID（支持手动微调后一键复制）")
         mc_lay.addWidget(self.mates_edit)
+        self._mates_cards_wrap = QWidget()
+        self._mates_cards_wrap.setObjectName("page")
+        self._mates_cards_lay = QVBoxLayout(self._mates_cards_wrap)
+        self._mates_cards_lay.setContentsMargins(0, 0, 0, 0)
+        self._mates_cards_lay.setSpacing(6)
+        mc_lay.addWidget(self._mates_cards_wrap)
         self._last_mates_tuple: tuple[str, ...] = ()
+        self._last_mates_sig = None
         root.addWidget(self.mates_card)
 
         root.addStretch(1)
@@ -510,8 +520,141 @@ class BuildsBoard(QWidget):
         self.btn_mates_copy.setText("已复制")
         QTimer.singleShot(1500, lambda: self.btn_mates_copy.setText("复制全部 ID"))
 
+    def _copy_single_mate(self, raw_name: str, btn: QPushButton | None = None) -> None:
+        if not raw_name:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(raw_name)
+        if btn is not None:
+            btn.setText("已复制")
+            QTimer.singleShot(1200, lambda b=btn: b.setText("复制"))
+
+    def _open_mate_lookup(self, raw_name: str, url: str | None = None) -> None:
+        self._copy_single_mate(raw_name)
+        target = url or teammate_profile.external_lookup_url(raw_name)
+        if target:
+            webbrowser.open(target)
+
+    def _cycle_mate_tag(self, raw_name: str, current_tag: str | None) -> None:
+        tags = teammate_profile.QUICK_TAGS
+        if not current_tag or current_tag not in tags:
+            nxt = tags[0]
+        else:
+            idx = tags.index(current_tag)
+            nxt = tags[idx + 1] if idx + 1 < len(tags) else None
+        if hasattr(self.engine, "set_teammate_tag"):
+            self.engine.set_teammate_tag(raw_name, nxt)
+        self._last_mates_sig = None
+        self.refresh_from(self.engine.snapshot())
+
+    def _render_mates_cards(self, mates: list[dict]) -> None:
+        sig = (
+            theme.current_mode(),
+            tuple(
+                (
+                    m.get("raw_name"),
+                    bool(m.get("uncertain")),
+                    m.get("tag"),
+                    int(m.get("met_count") or 0),
+                    m.get("summary_text") or teammate_profile.summary_brief_text(m.get("summary")),
+                    ((m.get("alert") or {}).get("level"), (m.get("alert") or {}).get("reason")),
+                )
+                for m in mates
+            ),
+        )
+        if sig == self._last_mates_sig:
+            return
+        self._last_mates_sig = sig
+        _clear_layout(self._mates_cards_lay)
+        if not mates:
+            hint = theme.mark(
+                QLabel("进入选人界面后将自动生成每位队友的独立名片，支持单人复制、本机快捷标记（同队自动记忆）与一键查战绩。"),
+                muted=True,
+            )
+            hint.setWordWrap(True)
+            self._mates_cards_lay.addWidget(hint)
+            return
+        alerts = teammate_profile.team_alerts(mates)
+        if alerts:
+            banner = _frame("ruleCard")
+            bl = QHBoxLayout(banner)
+            bl.setContentsMargins(10, 7, 10, 7)
+            bl.setSpacing(8)
+            has_high = any(a.get("level") == "high" for a in alerts)
+            bl.addWidget(_chip("⚠ 队友战绩预警" if has_high else "⚠ 队友状态提醒", "bad" if has_high else "warn"))
+            details = "；".join(f"<b>{escape(a['raw_name'])}</b>（{escape(a['reason'])}）" for a in alerts[:3])
+            msg = QLabel(f"{details} — 建议优先选强势兜底或开团英雄")
+            msg.setTextFormat(Qt.RichText)
+            msg.setWordWrap(True)
+            bl.addWidget(msg, 1)
+            self._mates_cards_lay.addWidget(banner)
+        for m in mates[:4]:
+            raw_name = str(m.get("raw_name") or "")
+            alert = m.get("alert") or teammate_profile.risk_alert(m.get("summary"), local_tag=m.get("tag"))
+            card = _frame("ruleCard" if alert else "subcard")
+            card.setMinimumHeight(44)
+            cl = QHBoxLayout(card)
+            cl.setContentsMargins(10, 7, 10, 7)
+            cl.setSpacing(8)
+
+            info_v = QVBoxLayout()
+            info_v.setSpacing(3)
+            top_r = QHBoxLayout()
+            top_r.setSpacing(6)
+            name_lab = QLabel(f"<b>{escape(raw_name)}</b>")
+            name_lab.setTextFormat(Qt.RichText)
+            top_r.addWidget(name_lab)
+            if alert:
+                top_r.addWidget(_chip(str(alert.get("badge") or "⚠ 战绩偏低"), str(alert.get("kind") or "warn")))
+            if m.get("uncertain"):
+                top_r.addWidget(_chip("待核对", "warn"))
+            met = int(m.get("met_count") or 0)
+            if met >= 2:
+                top_r.addWidget(_chip(f"同队 {met} 次", "accent"))
+            cur_tag = m.get("tag")
+            if cur_tag:
+                top_r.addWidget(_chip(cur_tag, m.get("tag_kind") or teammate_profile.TAG_KINDS.get(cur_tag, "muted")))
+            summary = m.get("summary")
+            if isinstance(summary, dict):
+                for t in (summary.get("tags") or ())[:3]:
+                    if isinstance(t, dict) and t.get("label"):
+                        top_r.addWidget(_chip(str(t["label"]), str(t.get("kind") or "muted")))
+            top_r.addStretch(1)
+            info_v.addLayout(top_r)
+
+            stxt = m.get("summary_text") or teammate_profile.summary_brief_text(summary)
+            if alert and not stxt:
+                sub_txt = f"提醒：{alert['reason']}（点击「查战绩」可进一步核实）"
+            else:
+                sub_txt = stxt or (m.get("note") or "点击右侧「标记」记录本机印象，或「查战绩」一键复制并打开公开查询页")
+            sub_lab = theme.mark(QLabel(sub_txt), secondary=bool(stxt or alert), muted=not bool(stxt or alert))
+            sub_lab.setWordWrap(True)
+            info_v.addWidget(sub_lab)
+            cl.addLayout(info_v, 1)
+
+            btn_tag = theme.mark(QPushButton(f"标记: {cur_tag}" if cur_tag else "+ 标记"), filter=True, active=bool(cur_tag))
+            btn_tag.setCursor(Qt.PointingHandCursor)
+            btn_tag.setToolTip("循环切换本机快捷标签（稳/大腿 → C位 → 爱玩软辅 → 前排 → 需留意 → 清除），离线保存")
+            btn_tag.clicked.connect(lambda _=False, rn=raw_name, tg=cur_tag: self._cycle_mate_tag(rn, tg))
+            cl.addWidget(btn_tag)
+
+            btn_cp = theme.mark(QPushButton("复制"), ghost=True)
+            btn_cp.setCursor(Qt.PointingHandCursor)
+            btn_cp.clicked.connect(lambda _=False, rn=raw_name, b=btn_cp: self._copy_single_mate(rn, b))
+            cl.addWidget(btn_cp)
+
+            btn_web = theme.mark(QPushButton("查战绩"), pill=True)
+            btn_web.setCursor(Qt.PointingHandCursor)
+            btn_web.setToolTip("复制该队友 ID 并打开公开战绩网页")
+            btn_web.clicked.connect(lambda _=False, rn=raw_name, u=m.get("lookup_url"): self._open_mate_lookup(rn, u))
+            cl.addWidget(btn_web)
+
+            self._mates_cards_lay.addWidget(card)
+
     def invalidate(self) -> None:
         self._last_sig = None
+        self._last_mates_sig = None
 
     def refresh_from(self, snap: dict, panel_data: dict | None = None) -> None:
         self._ensure_enemy_completer()
@@ -534,6 +677,7 @@ class BuildsBoard(QWidget):
         if self._mates_status_chip.style():
             self._mates_status_chip.style().unpolish(self._mates_status_chip)
             self._mates_status_chip.style().polish(self._mates_status_chip)
+        self._render_mates_cards(mates)
         hid = snap.get("hero_id")
         show_win = snap.get("settings", {}).get("show_winrate", True)
         enemy_rules_on = snap.get("settings", {}).get("enemy_rules", True)
@@ -781,9 +925,12 @@ class BuildsBoard(QWidget):
             sh = QHBoxLayout()
             sh.setSpacing(8)
             sh.addWidget(QLabel("<b style='font-size:14px'>商店装备推荐与已购顺位</b>"))
+            stage_label = (rec or {}).get("stage_label")
+            if stage_label:
+                sh.addWidget(_chip(stage_label, "accent"))
             next_name = next((it.get("name") for it in items_list if str(it["item_id"]) == str(next_id)), None)
             if next_name:
-                sh.addWidget(_chip(f"下一件推荐：{next_name}", "good"))
+                sh.addWidget(_chip(f"下一件：{next_name}", "good"))
             if live_owned:
                 sh.addWidget(_chip(f"局内已购 {len(live_owned)} 件", "accent"))
             else:
@@ -794,6 +941,27 @@ class BuildsBoard(QWidget):
                 btn_rst.clicked.connect(self._clear_owned)
                 sh.addWidget(btn_rst)
             sl.addLayout(sh)
+
+            next_comps = (rec or {}).get("next_components") or []
+            if next_comps and next_name:
+                comp_strip = _frame("subcard")
+                comp_strip.setMinimumHeight(40)
+                csl = QHBoxLayout(comp_strip)
+                csl.setContentsMargins(10, 6, 10, 6)
+                csl.setSpacing(6)
+                csl.addWidget(_chip("直属合成件", "accent"))
+                for ci, comp in enumerate(next_comps[:4]):
+                    if ci > 0:
+                        csl.addWidget(theme.mark(QLabel("+"), muted=True))
+                    cid = str(comp["item_id"])
+                    cname = comp.get("name") or cid
+                    cprice = f" {comp['price']}g" if comp.get("price") else ""
+                    pm = item_pixmap(self.engine.icons, cid, None, size=24, radius=5)
+                    csl.addWidget(_icon_label(pm, 24, cname, f"{cname}{cprice}"))
+                    csl.addWidget(theme.mark(QLabel(f"{cname}{cprice}"), secondary=True))
+                csl.addWidget(theme.mark(QLabel(f"→ {next_name}"), muted=True))
+                csl.addStretch(1)
+                sl.addWidget(comp_strip)
 
             grid = QGridLayout()
             grid.setSpacing(8)
@@ -1104,7 +1272,7 @@ class HeroRankingBoard(QWidget):
         self._last_sig = None
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setContentsMargins(0, 2, 0, 4)
         lay.setSpacing(10)
 
         head = QHBoxLayout()

@@ -825,6 +825,76 @@ class PublicStore(DataStore):
                 break
         return rows or None
 
+    def _component_reverse_map(self) -> dict[str, list[dict]]:
+        """离线反查 item_metadata.json 的 into 边 → {成品ID: [直属合成小件...]}，按价格降序。"""
+        if not self.dataset:
+            return {}
+        rev_key = self.dataset.revision
+        cached = getattr(self, "_comp_rev_cache", None)
+        if cached and cached[0] == rev_key:
+            return cached[1]
+        item_meta = self.dataset.optional_table("item_metadata.json")
+        rev: dict[str, list[dict]] = {}
+        if isinstance(item_meta, dict):
+            for cid, meta in item_meta.items():
+                if not isinstance(meta, dict):
+                    continue
+                if meta.get("category") == "complete_equipment":
+                    continue
+                price = meta.get("total")
+                if not isinstance(price, (int, float)) or price < 250:
+                    continue
+                sid = str(cid)
+                static_it = self.items.get(sid) or {}
+                entry = {
+                    "item_id": sid,
+                    "name": static_it.get("name") or meta.get("name") or sid,
+                    "price": int(price),
+                }
+                for tid in meta.get("into") or ():
+                    rev.setdefault(str(tid), []).append(entry)
+            for tid, comps in rev.items():
+                comps.sort(key=lambda x: (-x["price"], x["item_id"]))
+        self._comp_rev_cache = (rev_key, rev)
+        return rev
+
+    def item_components(self, item_id: str) -> list[dict]:
+        """返回指定装备的直属离线合成件列表（价格降序，如 黯炎火炬 -> 遗失的章节、命定灰烬）。"""
+        return [dict(c) for c in self._component_reverse_map().get(str(item_id), ())]
+
+    def _hero_starter_items(self, hero_id: str, item_meta: dict, core_order: dict[str, int]) -> list[str]:
+        """返回大乱斗开局 1400 金推荐出门装 ID（优先官方统计 builds.start，空时回落首件 <=1400g 合成件）。"""
+        starters: list[str] = []
+        seen: set[str] = set()
+        if hasattr(self, "official_hero"):
+            try:
+                off = self.official_hero(hero_id, allow_network=False) or {}
+            except Exception:
+                off = {}
+            start_rows = (off.get("builds") or {}).get("start") or []
+            for row in start_rows[:2]:
+                if not isinstance(row, dict):
+                    continue
+                for raw_id in row.get("items") or ():
+                    sid = str(raw_id)
+                    if sid in seen:
+                        continue
+                    meta = item_meta.get(sid) if isinstance(item_meta, dict) else None
+                    price = meta.get("total") if isinstance(meta, dict) else None
+                    if isinstance(price, (int, float)) and 250 <= price <= 1400:
+                        seen.add(sid)
+                        starters.append(sid)
+        if not starters and core_order:
+            first_core = next((iid for iid, ord_i in core_order.items() if ord_i == 1), None)
+            if first_core:
+                for comp in self.item_components(first_core):
+                    if comp["price"] <= 1400 and comp["item_id"] not in seen:
+                        seen.add(comp["item_id"])
+                        starters.append(comp["item_id"])
+                        if len(starters) >= 2:
+                            break
+        return starters
+
     def shop_item_stats(self, hero_id: str) -> dict | None:
         """商店框选与出装页所需的完整装备统计（纯数据计算，不依赖截图）。
 
@@ -902,6 +972,12 @@ class PublicStore(DataStore):
             })
 
         items_out.sort(key=lambda x: (x["order"] is None, x["order"] or 99, -x["pick"], -x["win"]))
+        start_items = self._hero_starter_items(hid, item_meta if isinstance(item_meta, dict) else {}, core_order)
+        components: dict[str, list[dict]] = {}
+        for it in items_out[:6]:
+            comps = self.item_components(it["item_id"])
+            if comps:
+                components[it["item_id"]] = comps
         return {
             "hero_id": hid,
             "band_label": self.equipment_label(bool(band_core)) or ALL_LABEL,
@@ -909,6 +985,8 @@ class PublicStore(DataStore):
             "base_win": round(base_win, 4) if base_win is not None else None,
             "core_order": core_order,
             "core_builds": core_rows,
+            "start_items": start_items,
+            "components": components,
             "items": items_out,
         }
 

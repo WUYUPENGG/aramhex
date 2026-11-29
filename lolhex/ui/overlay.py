@@ -671,6 +671,7 @@ class ShopLayer(_Layer):
         p.setRenderHint(QPainter.TextAntialiasing)
         dpr = self._scale()
         ox, oy = self.origin.x(), self.origin.y()
+        build_stage = shop.get("build_stage") or ""
         for s in shop.get("slots") or ():
             box = s.get("box")
             if not box or len(box) != 4:
@@ -679,19 +680,29 @@ class ShopLayer(_Layer):
                               (box[2] - ox) / dpr, (box[3] - oy) / dpr)
             pw, ph = x1 - x0, y1 - y0
             is_owned = bool(s.get("owned"))
+            is_starter = bool(s.get("is_starter")) and not is_owned
             is_next = bool(s.get("is_next")) and not is_owned
+            is_comp = bool(s.get("is_component")) and not is_owned
             is_rule = s.get("source") == "rule" and not is_owned
             order = s.get("order")
             pick = s.get("pick")
-            # 仅框选有推荐价值的装备（下一件 / 核心前 3 件 / 规则推荐 / 常出高选取 / 已购）
-            if not (is_next or is_rule or order is not None or is_owned or (pick is not None and pick >= 0.25)):
+            show_late_pick = pick is not None and pick >= 0.25 and build_stage != "start"
+            # 仅框选当前阶段有推荐价值的装备（出门装 / 下一件 / 合成件 / 核心前 3 件 / 规则推荐 / 常出后续 / 已购）
+            if not (is_starter or is_next or is_comp or is_rule or order is not None or is_owned or show_late_pick):
                 continue
             if is_owned:
                 border = QColor(96, 165, 250, 180)
                 badge_txt = "已购"
+            elif is_starter:
+                border = QColor(74, 222, 128)
+                badge_txt = "出门"
             elif is_next:
                 border = QColor(74, 222, 128)
-                badge_txt = f"#{order} 推荐" if order else "推荐"
+                ord_cn = {1: "#1 首件", 2: "#2 次件", 3: "#3 三件"}
+                badge_txt = ord_cn.get(order, f"#{order} 推荐" if order else "推荐")
+            elif is_comp:
+                border = QColor(56, 189, 248)
+                badge_txt = "合成件"
             elif is_rule:
                 border = QColor(251, 191, 36)
                 badge_txt = "规则"
@@ -700,7 +711,8 @@ class ShopLayer(_Layer):
                 badge_txt = f"#{order}"
             else:
                 border = QColor(76, 163, 255, 190)
-                badge_txt = f"选{int(round(pick * 100))}%"
+                prefix = "后续" if build_stage == "late" else "选"
+                badge_txt = f"{prefix}{int(round(pick * 100))}%"
             frame = QRect(int(x0) - 2, int(y0) - 2, int(pw) + 4, int(ph) + 4)
             p.setPen(QPen(border, 2))
             p.setBrush(Qt.NoBrush)
@@ -720,7 +732,7 @@ class ShopLayer(_Layer):
             stat = ""
             if is_rule and self.show_win and s.get("win") is not None:
                 stat = f" {_pct(s['win'])}"
-            elif order is not None and pick is not None:
+            elif order is not None and not is_next and pick is not None:
                 stat = f" {int(round(pick * 100))}%"
             label = badge_txt + stat
             tag_rect = QRect(int(x0 - 6), int(y1 + 2), int(pw + 12), int(px * 1.5))
@@ -1337,9 +1349,34 @@ class ControlPanel(QWidget):
         mates = (cs or {}).get("teammates") or []
         mate_names = [m["raw_name"] for m in mates if m.get("raw_name")]
         if mate_names:
+            from .. import teammate_profile
             self._mate_names = mate_names
-            preview = "、".join(escape(n) for n in mate_names[:4])
-            self.mate_label.setText(f"<span style='color:#93c5fd'><b>队友({len(mate_names)})</b></span>：{preview}")
+            entries: list[str] = []
+            for m in mates[:4]:
+                rn = m.get("raw_name")
+                if not rn:
+                    continue
+                extra_bits: list[str] = []
+                alert = m.get("alert") or teammate_profile.risk_alert(m.get("summary"), local_tag=m.get("tag"))
+                if alert:
+                    col = "#f87171" if alert.get("level") == "high" else "#fbbf24"
+                    extra_bits.append(f"<span style='color:{col}'><b>[{escape(str(alert.get('badge') or '⚠ 偏低'))}]</b></span>")
+                elif m.get("tag"):
+                    extra_bits.append(f"<span style='color:#4ade80'>[{escape(str(m['tag']))}]</span>")
+                stxt = m.get("summary_text") or ""
+                if stxt:
+                    extra_bits.append(f"<span style='color:#fbbf24'>({escape(stxt)})</span>")
+                elif int(m.get("met_count") or 0) >= 2:
+                    extra_bits.append(f"<span style='color:#93c5fd'>(同队{int(m['met_count'])}次)</span>")
+                entries.append(escape(rn) + (" " + " ".join(extra_bits) if extra_bits else ""))
+            preview = "、".join(entries)
+            alerts = teammate_profile.team_alerts(mates)
+            warn_line = ""
+            if alerts:
+                a_col = "#f87171" if any(a.get("level") == "high" for a in alerts) else "#fbbf24"
+                a_txt = "；".join(f"{escape(a['raw_name'])}({escape(a['reason'])})" for a in alerts[:2])
+                warn_line = f"<br><span style='color:{a_col}'><b>⚠ 战绩提醒</b>：{a_txt}</span>"
+            self.mate_label.setText(f"<span style='color:#93c5fd'><b>队友({len(mate_names)})</b></span>：{preview}{warn_line}")
             if not self.mate_bar.isVisible():
                 self.mate_bar.show()
         else:

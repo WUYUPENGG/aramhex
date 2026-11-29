@@ -323,3 +323,228 @@ def test_hero_ranking_board_back_button_and_augment_icons(tmp_path):
         w.deleteLater()
         eng.stop()
         app.processEvents()
+
+
+def _paste_resolved(canvas: np.ndarray, icon: np.ndarray, rel_box: tuple[float, float, float, float], *, anchor: str = "center", hud_scale: float = 1.0) -> None:
+    h, w = canvas.shape[:2]
+    x0, y0, x1, y1 = shop.resolve_box(rel_box, w, h, anchor=anchor, hud_scale=hud_scale)
+    canvas[y0:y1, x0:x1] = cv2.resize(icon, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+
+
+@pytest.mark.parametrize("size", [(3440, 1440), (2560, 1600)])
+def test_shop_and_loading_multi_aspect_ultrawide_and_16_10(tmp_path, size):
+    w, h = size
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")
+    raw_items = bundled_icons().get("item") or {}
+    target_ids = ["2503", "4645", "3089", "3102"]
+    decoded = {
+        iid: cv2.imdecode(np.frombuffer(base64.b64decode(raw_items[iid]), np.uint8), cv2.IMREAD_COLOR)
+        for iid in target_ids
+    }
+
+    # 合成超宽屏(21:9) / 16:10 画布：顶栏深蓝黑面板 + 居中商店格子 + 底部居中已购栏
+    frame = np.full((h, w, 3), (180, 180, 180), np.uint8)
+    ax0, ay0, ax1, ay1 = shop.resolve_box(shop.DEFAULT_LAYOUT.anchor_box, w, h, anchor="center")
+    frame[ay0:ay1, ax0:ax1] = (28, 20, 14)
+    gx0, gy0, gx1, gy1 = shop.resolve_box(shop.DEFAULT_LAYOUT.grid_region, w, h, anchor="center")
+    frame[gy0:gy1, gx0:gx1] = (20, 16, 12)
+    for iid, box in zip(target_ids, shop.DEFAULT_LAYOUT.grid_boxes):
+        _paste_resolved(frame, decoded[iid], box, anchor="center")
+    _paste_resolved(frame, decoded["2503"], shop.DEFAULT_LAYOUT.inventory_boxes[0], anchor="bottom")
+
+    bank = eng._ensure_item_bank()
+    res = shop.read_shop(frame, bank, (0, 0), anchor_reader=None)
+    assert res["open"] is True
+    assert {s["item_id"] for s in res["slots"]} == set(target_ids)
+    assert "2503" in res["owned_items"]
+    assert res["timing_ms"]["total"] >= 0.0
+
+    # 加载界面敌方 5 人在 21:9 / 16:10 下也应居中命中
+    bundled_h = portraits.hero_icons()
+    enemy_ids = ["99", "63", "134", "516", "51"]
+    bank_icons = {
+        hid: cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        for hid in enemy_ids
+    }
+    pbank = portraits.IconBank(bank_icons)
+    lframe = np.zeros((h, w, 3), np.uint8)
+    for hid, box in zip(enemy_ids, loading.ENEMY_PORTRAITS):
+        _paste_resolved(lframe, bank_icons[hid], box, anchor="center")
+    assert loading.read_enemies(lframe, pbank) == enemy_ids
+
+
+def test_shop_hdr_washed_out_chrome_gate_and_rejects_gameplay():
+    # SDR 深蓝黑顶栏 → 通过
+    sdr = np.full((54, 600, 3), (26, 18, 12), np.uint8)
+    assert shop.looks_like_shop_chrome_crop(sdr) is True
+
+    # Windows HDR 泛灰抬升冷色顶栏（OLED/Mini-LED GDI 截屏典型特征）→ 通过
+    hdr = np.full((54, 600, 3), (138, 124, 114), np.uint8)
+    assert shop.looks_like_shop_chrome_crop(hdr) is True
+
+    # 亮白嚎哭深渊雪地 / 亮色界面 → 拒绝
+    snow = np.full((54, 600, 3), (225, 228, 232), np.uint8)
+    assert shop.looks_like_shop_chrome_crop(snow) is False
+
+    # 暖金/橙色画面 → 拒绝
+    warm = np.full((54, 600, 3), (40, 120, 210), np.uint8)
+    assert shop.looks_like_shop_chrome_crop(warm) is False
+
+    # HDR 亮度区间但高纹理杂乱战局画面 → 拒绝
+    rng = np.random.default_rng(7)
+    noisy = rng.integers(30, 230, size=(54, 600, 3), dtype=np.uint8)
+    assert shop.looks_like_shop_chrome_crop(noisy) is False
+
+
+def test_shop_hud_scale_auto_calibration(tmp_path):
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    bank = eng._ensure_item_bank()
+    raw_items = bundled_icons().get("item") or {}
+    target_ids = ["2503", "4645", "3089", "3102"]
+    decoded = {
+        iid: cv2.imdecode(np.frombuffer(base64.b64decode(raw_items[iid]), np.uint8), cv2.IMREAD_COLOR)
+        for iid in target_ids
+    }
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    for iid, box in zip(target_ids, shop.DEFAULT_LAYOUT.grid_boxes):
+        _paste_resolved(frame, decoded[iid], box, anchor="center")
+    # 模拟玩家把游戏内 HUD 缩放调到 85%
+    _paste_resolved(frame, decoded["2503"], shop.DEFAULT_LAYOUT.inventory_boxes[0], anchor="bottom", hud_scale=0.85)
+
+    cache = shop.ShopViewCache()
+    res = shop.read_shop(frame, bank, (0, 0), anchor_reader=lambda _c: ("所有物品", 0.99), view_cache=cache)
+    assert res["open"] is True
+    assert res["owned_items"] == ["2503"]
+    assert res["hud_scale"] == 0.85
+    assert cache.hud_scale == 0.85 and cache.hud_scale_locked is True
+
+
+def test_aux_ingame_tick_top_bar_gate_skips_full_grab_when_closed(tmp_path, monkeypatch):
+    from lolhex.vision import capture, window
+
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")
+    eng.settings.enemy_rules = False
+    grabbed = []
+
+    def fake_grab(rect):
+        grabbed.append((rect.width, rect.height))
+        return np.full((rect.height, rect.width, 3), (230, 230, 230), np.uint8)
+
+    monkeypatch.setattr(capture, "grab", fake_grab)
+    eng._last_aux_scan = 0.0
+    eng._aux_ingame_tick(window.Rect(0, 0, 1920, 1080))
+    # 未开商店时仅抓取顶栏极小条带，绝不触发全屏 1920×1080 截屏
+    assert len(grabbed) == 1
+    assert grabbed[0][0] < 900 and grabbed[0][1] < 100
+
+    # 顶栏变为深蓝黑商店条后，立刻触发全屏抓帧
+    grabbed.clear()
+    eng._last_aux_scan = 0.0
+    monkeypatch.setattr(capture, "grab", lambda rect: (grabbed.append((rect.width, rect.height)), np.full((rect.height, rect.width, 3), (26, 18, 12), np.uint8))[1])
+    eng._aux_ingame_tick(window.Rect(0, 0, 1920, 1080))
+    assert len(grabbed) == 2
+    assert grabbed[1] == (1920, 1080)
+
+
+def test_teammate_profile_notebook_summary_and_cards(tmp_path, monkeypatch):
+    PySide6 = pytest.importorskip("PySide6.QtWidgets")
+    from lolhex import teammate_profile
+    from lolhex.ui import mainwindow
+    from lolhex.ui.overlay import ControlPanel
+
+    app = PySide6.QApplication.instance() or PySide6.QApplication([])
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+
+    # 外部 API 默认关闭（不上传队友 ID）
+    assert teammate_profile.configured_endpoint(eng.settings) == ""
+    assert teammate_profile.fetch_external_summary("听过许多大道理#72642", "") is None
+
+    # 模拟两局同队 → 自动累计 met_count，并支持本机快捷标签持久化
+    nb = eng._notebook()
+    nb.record_seen(["听过许多大道理#72642", "二师兄威武#29987"])
+    nb.new_session()
+    nb.record_seen(["听过许多大道理#72642"])
+    eng.set_teammate_tag("听过许多大道理#72642", "稳/大腿")
+
+    # 模拟可选外部摘要协议注入 → 自动归纳客观标签（高胜率 / 4连胜 / 高KDA / 定位偏好）
+    norm = eng.update_teammate_summary("二师兄威武#29987", {
+        "games": 20,
+        "win_rate": 0.65,
+        "kda": 4.6,
+        "streak": 4,
+        "top_heroes": ["杰斯", "伊泽瑞尔", "拉克丝"],
+        "role_pref": "远程输出",
+    })
+    assert norm is not None
+    tag_labels = [t["label"] for t in norm["tags"]]
+    assert "高胜率" in tag_labels and "4连胜" in tag_labels and "高KDA" in tag_labels and "远程输出" in tag_labels
+
+    # 重新加载磁盘笔记本仍保留本机标签与同队次数
+    nb2 = teammate_profile.TeammateNotebook(tmp_path / "data" / "teammates_notes.json")
+    info = nb2.get("听过许多大道理#72642")
+    assert info["tag"] == "稳/大腿" and info["met_count"] == 2
+
+    # 注入 champ_select 并在主窗口 BuildsBoard 名片与游戏内浮窗 ControlPanel 验证渲染
+    mates = eng._notebook().enrich([
+        {"raw_name": "听过许多大道理#72642", "confidence": 0.97, "frames": 2, "uncertain": False, "rating": None},
+        {"raw_name": "二师兄威武#29987", "confidence": 0.78, "frames": 1, "uncertain": True, "rating": None},
+    ])
+    eng._set(phase="client", champ_select={"bench": [], "team": [], "teammates": mates, "teammates_status": "cached"})
+
+    w = mainwindow.MainWindow(eng, SimpleNamespace(set_visible=lambda *a: None))
+    panel = ControlPanel(eng)
+    try:
+        w.show()
+        w.refresh()
+        app.processEvents()
+        # BuildsBoard 渲染了 2 张独立队友名片
+        assert w.builds_board._mates_cards_lay.count() == 2
+        # 一键打开外链前自动复制单人 ID
+        opened = []
+        monkeypatch.setattr("lolhex.ui.cards.webbrowser.open", lambda url: opened.append(url))
+        w.builds_board._open_mate_lookup("听过许多大道理#72642")
+        assert opened and "op.gg" in opened[0]
+        assert PySide6.QApplication.clipboard().text() == "听过许多大道理#72642"
+
+        # 浮窗队友条同时展示本机标签与外部战绩摘要
+        panel.expanded = True
+        panel.update_from(eng.snapshot())
+        txt = panel.mate_label.text()
+        assert "稳/大腿" in txt
+        assert "近20场 65%" in txt
+        assert "杰斯/伊泽瑞尔/拉克丝" in txt
+
+        # 低胜率/连败/低 KDA 队友应触发桌面预警横幅与浮窗红色战绩提醒
+        eng.update_teammate_summary("生气了吗没有啊#61717", {
+            "games": 20,
+            "win_rate": 0.35,
+            "kda": 1.4,
+            "streak": -4,
+            "top_heroes": ["提莫", "亚索"],
+        })
+        mates_with_risk = eng._notebook().enrich([
+            {"raw_name": "听过许多大道理#72642", "confidence": 0.97, "frames": 2, "uncertain": False, "rating": None},
+            {"raw_name": "生气了吗没有啊#61717", "confidence": 0.96, "frames": 2, "uncertain": False, "rating": None},
+        ])
+        assert mates_with_risk[1]["alert"] is not None
+        assert mates_with_risk[1]["alert"]["level"] == "high"
+        assert "4连败" in mates_with_risk[1]["alert"]["reason"]
+        eng._set(phase="client", champ_select={"bench": [], "team": [], "teammates": mates_with_risk, "teammates_status": "cached"})
+        w.refresh()
+        app.processEvents()
+        # 2 张队友名片 + 1 条顶部预警横幅 = 3 个子控件
+        assert w.builds_board._mates_cards_lay.count() == 3
+        panel.update_from(eng.snapshot())
+        ptxt = panel.mate_label.text()
+        assert "⚠ 战绩提醒" in ptxt
+        assert "生气了吗没有啊#61717" in ptxt
+        assert "35%" in ptxt and "4连败" in ptxt
+    finally:
+        w.hide()
+        w.deleteLater()
+        panel.close()
+        panel.deleteLater()
+        eng.stop()
+        app.processEvents()

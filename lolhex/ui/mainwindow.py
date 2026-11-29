@@ -247,9 +247,13 @@ class MainWindow(QMainWindow):
         self._notify_timer.timeout.connect(self._notify_tick)
         self._notify_timer.start(3000)
 
-        # 英雄锚点区（全页共享：高清英雄头像、评级/胜率、选人队友 ID、快速搜索与分段切换）
+        # 英雄锚点区（出装/海克斯页展示完整英雄卡，排行/设置页自动折叠头部仅留精简搜索与分段条）
         hc = _card()
         hl = _card_layout(hc)
+        self._hero_header_box = _page()
+        hh = QVBoxLayout(self._hero_header_box)
+        hh.setContentsMargins(0, 0, 0, 0)
+        hh.setSpacing(6)
         hero_top = QHBoxLayout()
         hero_top.setSpacing(12)
         self._return_to_tab = 0
@@ -267,12 +271,12 @@ class MainWindow(QMainWindow):
         hero_top.addWidget(self.btn_back_hero, 0, Qt.AlignVCenter)
         hero_top.addWidget(self.hero_avatar, 0, Qt.AlignVCenter)
         hero_top.addWidget(self.hero_label, 1, Qt.AlignVCenter)
-        hl.addLayout(hero_top)
+        hh.addLayout(hero_top)
         self.cs_label = QLabel()  # 选人界面：待选栏按胜率排序的汇总
         self.cs_label.setTextFormat(Qt.RichText)
         self.cs_label.setWordWrap(True)
         self.cs_label.hide()
-        hl.addWidget(self.cs_label)
+        hh.addWidget(self.cs_label)
         # 选人界面队友 ID 可编辑复制栏（仅识别到队友时显示，默认隐藏不影响布局高度）
         self.teammate_bar = QWidget()
         tml = QHBoxLayout(self.teammate_bar)
@@ -289,9 +293,13 @@ class MainWindow(QMainWindow):
         tml.addWidget(self.btn_copy_mates)
         tml.addWidget(self.btn_rescan_mates)
         self.teammate_bar.hide()
-        hl.addWidget(self.teammate_bar)
+        hh.addWidget(self.teammate_bar)
         self.cands = QHBoxLayout()
-        hl.addLayout(self.cands)
+        hh.addLayout(self.cands)
+        self.my_rank_label = theme.mark(QLabel(), muted=True)
+        self.my_rank_label.hide()  # 查过分才有这一行
+        hh.addWidget(self.my_rank_label)
+        hl.addWidget(self._hero_header_box)
         row = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索英雄（Ctrl+K，支持拼音与别名）")
@@ -312,9 +320,6 @@ class MainWindow(QMainWindow):
         self.band_box.currentIndexChanged.connect(lambda i: self.engine.set_band(self.band_box.itemData(i) or None))
         row.addWidget(self.band_box)
         hl.addLayout(row)
-        self.my_rank_label = theme.mark(QLabel(), muted=True)
-        self.my_rank_label.hide()  # 查过分才有这一行
-        hl.addWidget(self.my_rank_label)
         lay.addWidget(hc)
 
         # 主工作区页面栈（由左侧导航栏切换，保持 self.tabs 接口向后兼容）
@@ -344,7 +349,7 @@ class MainWindow(QMainWindow):
 
         w2 = _page()
         l2 = QVBoxLayout(w2)
-        l2.setContentsMargins(16, 14, 16, 14)
+        l2.setContentsMargins(0, 2, 0, 4)
         l2.setSpacing(10)
         self.offer_advice = QLabel("未在选海克斯")
         self.offer_advice.setWordWrap(True)
@@ -409,9 +414,9 @@ class MainWindow(QMainWindow):
     def _settings_tab(self) -> QWidget:
         """设置页：一屏放下，不用滚动；改了马上生效，没有「保存」按钮。"""
         s = self.engine.settings
-        w = _page()
+        w = _card("card")
         outer = QVBoxLayout(w)
-        outer.setContentsMargins(14, 10, 14, 8)
+        outer.setContentsMargins(16, 12, 16, 10)
         outer.setSpacing(8)
         g = QGridLayout()
         g.setVerticalSpacing(5)
@@ -604,10 +609,11 @@ class MainWindow(QMainWindow):
         scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         tab = _page()
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(1, 1, 1, 10)
+        tab_layout.setContentsMargins(0, 2, 0, 0)
+        tab_layout.setSpacing(8)
         tab_layout.addWidget(scroll, 1)
         foot = QHBoxLayout()
-        foot.setContentsMargins(14, 0, 14, 0)
+        foot.setContentsMargins(0, 0, 0, 0)
         foot.addWidget(card)
         tab_layout.addLayout(foot)
         return tab
@@ -626,6 +632,8 @@ class MainWindow(QMainWindow):
                 btn.style().polish(btn)
         if hasattr(self, "_section_title") and 0 <= idx < len(NAV_LABELS):
             self._section_title.setText(f"<b style='font-size:15px'>{NAV_LABELS[idx]}</b>")
+        if hasattr(self, "_hero_header_box"):
+            self._hero_header_box.setVisible(idx in (0, 1))
         if idx == 3 and hasattr(self, "ranking_board"):
             self.ranking_board.refresh_from(self.engine.snapshot())
 

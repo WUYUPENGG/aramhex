@@ -196,8 +196,8 @@ QMainWindow#main QHeaderView::section {
     padding: 7px 8px; font-size: 12px; font-weight: 600; }
 QMainWindow#main QFrame#rail { background: %(RAIL)s; border-right: 1px solid %(LINE)s; border-top: none; border-bottom: none; border-left: none; border-radius: 0px; }
 QMainWindow#main QFrame#railSep { background: %(LINE)s; border: none; max-height: 1px; }
-QMainWindow#main QFrame#workspaceCard { background: %(CARD)s; border: 1px solid %(LINE)s; border-radius: 12px; }
-QMainWindow#main QFrame#footer { background: %(RAIL)s; border: 1px solid %(LINE)s; border-radius: 10px; }
+QMainWindow#main QFrame#workspaceCard { background: transparent; border: none; border-radius: 0px; }
+QMainWindow#main QFrame#footer { background: %(CARD)s; border: 1px solid %(LINE)s; border-radius: 12px; }
 QMainWindow#main QFrame#notice { background: %(WARN_BG)s; border: 1px solid %(WARN_BORDER)s; border-radius: 12px; }
 
 QMainWindow#main QPushButton[nav="true"] {
