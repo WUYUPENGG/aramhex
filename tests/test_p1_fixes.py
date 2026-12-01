@@ -536,3 +536,144 @@ def test_inventory_tracker_protects_occluded_cooldown_slot_and_drops_truly_empty
     s_sell2 = tr.observe(["3177", "6333"], slot_items={0: "3177", 1: "6333"}, occluded_slots=[])
     assert "3074" not in s_sell2["confirmed"]
     assert s_sell2["confirmed"] == ["3177", "6333"]
+
+
+def test_item_knowledge_file_generation_and_loading(tmp_path):
+    """独立出装知识文件应能由 update_item_knowledge.py 稳定重建，并支持运行时读取与本地覆盖。"""
+    import importlib.util
+
+    from lolhex import item_rules
+
+    spec = importlib.util.spec_from_file_location("update_item_knowledge", Path("scripts/update_item_knowledge.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    built = mod.build_knowledge()
+    assert built["schema_version"] == 1
+    assert built["patch"]
+    assert "anti_heal" in built["counter_scenarios"]
+    assert "anti_shield" in built["counter_scenarios"]
+    assert any(x["item_id"] == "3123" and x["stage"] == "component" for x in built["counter_scenarios"]["anti_heal"]["items_by_role"]["ad"])
+    assert any(x["item_id"] == "6609" for x in built["trap_items"])
+    assert set(built["high_value_pool"]) == {"fighter", "assassin", "mage", "marksman", "tank", "support"}
+
+    # 内置文件可直接加载，且支持本地热更新覆盖文件优先读取
+    loaded = item_rules.load_item_knowledge()
+    assert loaded.get("patch") == built["patch"]
+    override = tmp_path / "item_knowledge.json"
+    override.write_text(json.dumps({"patch": "99.99", "counter_scenarios": {}}, ensure_ascii=False), encoding="utf-8")
+    assert item_rules.load_item_knowledge(override).get("patch") == "99.99"
+
+
+def test_closed_shop_legendary_lock_and_open_shop_sell():
+    """关店期间大件成装只进不出（死亡灰屏/复活淡入绝不误删），女神泪满层可自然进化，开店售出后才移除。"""
+    from lolhex.vision.protocol import InventoryTracker
+
+    locked = frozenset({"3074", "6333", "3004", "3042"})
+    tr = InventoryTracker(confirm_frames=2, empty_confirm_frames=3)
+    s0 = tr.observe(
+        ["3074", "6333", "3123"],
+        slot_items={0: "3074", 1: "6333", 2: "3123"},
+        shop_open=True,
+        locked_item_ids=locked,
+    )
+    assert set(s0["confirmed"]) == {"3074", "6333", "3123"}
+
+    # 关店后连续 5 帧底部 HUD 彻底变黑/灰屏读空：大件成装 3074 & 6333 必须锁死不丢
+    for _ in range(5):
+        s_dead = tr.observe([], slot_items={}, occluded_slots=[], shop_open=False, locked_item_ids=locked)
+        assert "3074" in s_dead["confirmed"]
+        assert "6333" in s_dead["confirmed"]
+
+    # 关店期间魔宗(3004)进化为魔切(3042)：允许旧 ID 替换为新 ID，不重复保留
+    tr.observe(["3074", "6333", "3004"], slot_items={0: "3074", 1: "6333", 2: "3004"}, shop_open=True, locked_item_ids=locked)
+    for _ in range(2):
+        s_evo = tr.observe(["3074", "6333", "3042"], slot_items={0: "3074", 1: "6333", 2: "3042"}, shop_open=False, locked_item_ids=locked)
+    assert "3042" in s_evo["confirmed"]
+    assert "3004" not in s_evo["confirmed"]
+
+    # 开店后卖掉 3074：连续 2 帧确认后正常移除
+    tr.observe(["6333", "3042"], slot_items={1: "6333", 2: "3042"}, shop_open=True, locked_item_ids=locked)
+    s_sold = tr.observe(["6333", "3042"], slot_items={1: "6333", 2: "3042"}, shop_open=True, locked_item_ids=locked)
+    assert "3074" not in s_sold["confirmed"]
+    assert set(s_sold["confirmed"]) == {"6333", "3042"}
+
+
+def test_shop_left_bottom_inventory_fusion_prefers_clean_shop_sidebar():
+    """开店时即使底部 HUD 被死亡灰化/冷却完全遮挡，商店左下侧 6 格干净装备栏也能 100% 还原已购成装。"""
+    import base64
+
+    from lolhex.data.icons import bundled_icons
+    from lolhex.vision import shop as shop_mod
+
+    raw_icons = bundled_icons().get("item") or {}
+    pick_ids = ["3074", "6333", "3123", "2503", "4645", "3089"]
+    decoded = {
+        iid: cv2.imdecode(np.frombuffer(base64.b64decode(raw_icons[iid]), np.uint8), cv2.IMREAD_COLOR)
+        for iid in pick_ids
+        if iid in raw_icons
+    }
+    bank = shop_mod.ItemIconBank(decoded)
+    canvas = np.full((1080, 1920, 3), 24, np.uint8)
+    # 画商店深青蓝顶栏以通过外观门控
+    ax0, ay0, ax1, ay1 = shop_mod.resolve_box(shop_mod.DEFAULT_LAYOUT.anchor_box, 1920, 1080)
+    canvas[ay0:ay1, ax0:ax1] = (46, 26, 14)
+    # 在静态网格放 4 件装备通过开店格子阈值
+    for iid, box in zip(pick_ids[:4], shop_mod.DEFAULT_LAYOUT.grid_boxes):
+        x0, y0, x1, y1 = shop_mod.resolve_box(box, 1920, 1080)
+        canvas[y0:y1, x0:x1] = cv2.resize(decoded[iid], (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+    # 仅在商店左下侧 6 格栏放已购装备（底部 HUD 保持纯黑模拟死亡灰化/遮挡）
+    owned_ids = ["3074", "6333", "3123"]
+    for iid, box in zip(owned_ids, shop_mod.DEFAULT_LAYOUT.shop_inventory_boxes):
+        x0, y0, x1, y1 = shop_mod.resolve_box(box, 1920, 1080)
+        canvas[y0:y1, x0:x1] = cv2.resize(decoded[iid], (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+
+    res = shop_mod.read_shop(canvas, bank)
+    assert res["open"] is True
+    assert res["inventory_meta"]["source"] == "shop_inventory"
+    assert res["owned_items"] == owned_ids
+
+
+def test_two_stage_enemy_strategy_knowledge_driven(tmp_path):
+    """独立出装知识库应驱动阶段一双边开局分析、阶段二针对装/800g重伤小件/避开陷阱装及海克斯流派联动。"""
+    from lolhex import item_rules
+    from lolhex.config import Settings
+    from lolhex.data.public import PublicStore
+    from lolhex.engine import Engine
+
+    eng = Engine(Settings(), home=tmp_path, store=PublicStore(tmp_path / "data", check_updates=False))
+    # 阶段一：我方 4 法师 + 1 辅助，敌方双回复(索拉卡16/蒙多36)+双护盾(卡尔玛43/璐璐117)+奥恩516
+    eng.state["allies"] = ["103", "99", "1", "63", "267"]
+    prof = eng.set_enemies(["16", "36", "43", "117", "516"], source="loading_ocr")
+    assert prof is not None
+    assert prof["profile"]["heal_count"] >= 2
+    assert prof["profile"]["shield_count"] >= 2
+    assert "高回复/吸血" in prof["profile"]["tags"]
+    assert "厚护盾" in prof["profile"]["tags"]
+    opening = prof.get("opening_analysis")
+    assert opening is not None
+    assert opening["source"] == "rule"
+    assert opening["disclaimer"] == item_rules.RULE_DISCLAIMER
+    assert any("法穿" in note for note in opening["team_notes"])
+    assert opening["key_threats"]
+
+    # 阶段二：重伤提示应优先推荐 800g 小件（物理位 3123 死刑宣告），且绝不推荐低性价比陷阱装 6609/3165
+    eng.set_hero("238")  # 劫（物理刺客）
+    recs = eng.shop_recommendations("238")
+    assert recs is not None
+    rule_ids = {r["item_id"] for r in recs["rule_adjustments"]}
+    assert "6609" not in rule_ids and "3165" not in rule_ids
+    for r in recs["rule_adjustments"]:
+        assert r["source"] == "rule"
+        assert r["disclaimer"] == item_rules.RULE_DISCLAIMER
+    assert any(t.get("item_id") == "3123" for t in recs["counter_tips"])
+
+    # 海克斯流派联动：选到珠光护手(1048)时，阿狸推荐联动高爆发装并带规则声明
+    eng.set_hero("103")
+    eng.state["picked_augments"] = ["1048"]
+    recs_ahri = eng.shop_recommendations("103")
+    assert recs_ahri is not None
+    assert recs_ahri["augment_synergies"]
+    for syn in recs_ahri["augment_synergies"]:
+        assert syn["source"] == "rule"
+        assert syn["disclaimer"] == item_rules.RULE_DISCLAIMER

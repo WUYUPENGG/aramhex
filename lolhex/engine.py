@@ -172,7 +172,8 @@ class Engine:
             "vision": {"status": "idle", "calibrated": False, "last_scan": None, "blank": False},
             "offer": None, "evaluation": None,
             "champ_select": None,  # {"bench": [...], "team": [...], "teammates"?: [...]}，每项带胜率和排名
-            "enemies": None,       # 模块 C/C2：敌方 5 人、定位画像与记分板动态威胁
+            "allies": [],          # 加载页/记分板识别的我方 5 人 ID（供阶段一开局双边阵容分析）
+            "enemies": None,       # 模块 C/C2：敌方 5 人、定位画像、开局双边分析与记分板动态威胁
             "scoreboard": None,    # 模块 C2：Tab 记分板跨帧聚合快照（双方头像/装备/敌方 KDA）
             "inventory": empty_inventory_state(),  # 模块 B：底部 6 格已购装备持久化状态（关店不丢失）
             "shop": None,          # 模块 B：商店打开时的装备框选状态
@@ -310,6 +311,28 @@ class Engine:
             self._enemy_roster = roster
         return roster
 
+    def _known_ally_ids(self, scoreboard: dict | None = None) -> list[str]:
+        """汇总已知我方英雄 ID（加载页 > Tab 记分板 > 选人队列 > 当前自选英雄，去重最多 5 人）。"""
+        out: list[str] = []
+        seen: set[str] = set()
+        sources = [
+            self.state.get("allies") or (),
+            (scoreboard or self.state.get("scoreboard") or {}).get("ally_ids") or (),
+            [s.get("hero_id") for s in ((self.state.get("champ_select") or {}).get("team") or ()) if isinstance(s, dict)],
+            [self.state.get("hero_id")] if self.state.get("hero_id") else (),
+        ]
+        for seq in sources:
+            for raw in seq:
+                if not raw:
+                    continue
+                hid = str(raw)
+                if hid not in seen:
+                    seen.add(hid)
+                    out.append(hid)
+                    if len(out) >= 5:
+                        return out
+        return out
+
     def set_enemies(
         self,
         hero_ids: list[str] | None,
@@ -319,7 +342,7 @@ class Engine:
         slot_entries: list[dict] | None = None,
         require_scoreboard_confirm: bool = False,
     ) -> dict | None:
-        """按来源优先级（手动 > 加载页 > 记分板）设置/合并敌方阵容，触发规则式出装重算。"""
+        """按来源优先级（手动 > 加载页 > 记分板）设置/合并敌方阵容，触发规则式出装与阶段一双边分析重算。"""
         roster = self._enemy_roster_obj()
         with getattr(self.store, "_lock", nullcontext()):
             if source == "manual":
@@ -380,6 +403,16 @@ class Engine:
                     slot_entries=entries,
                     confirmed=True,
                 )
+                if profile is not None:
+                    ally_ids = self._known_ally_ids(scoreboard=sb_obj)
+                    opening = item_rules.analyze_matchup_opening(
+                        self.store,
+                        ally_ids,
+                        [e["hero_id"] for e in entries],
+                        enemies_profile=profile,
+                    )
+                    if opening is not None:
+                        profile["opening_analysis"] = opening
         with self._lock:
             if source == "manual" or profile is not None:
                 self.state["enemies"] = profile
@@ -449,6 +482,9 @@ class Engine:
             return None
         with self._lock:
             self.state["scoreboard"] = snap
+            sb_allies = [str(x) for x in (snap.get("ally_ids") or ()) if x]
+            if len(sb_allies) > len(self.state.get("allies") or ()):
+                self.state["allies"] = sb_allies[:5]
         enemy_rows = snap.get("enemies") or []
         if any(isinstance(r, dict) and r.get("hero_id") for r in enemy_rows):
             self.set_enemies(
@@ -657,6 +693,11 @@ class Engine:
                 my_hero_id=self.state.get("hero_id"),
             )
             found = res["enemies"]
+            ally_ids = [str(s["hero_id"]) for s in (res.get("allies") or ()) if isinstance(s, dict) and s.get("hero_id")]
+            if ally_ids:
+                with self._lock:
+                    if len(ally_ids) >= len(self.state.get("allies") or ()):
+                        self.state["allies"] = ally_ids[:5]
             self_hid = res.get("self_hero_id")
             if self_hid and not self.state.get("hero_id") and not getattr(self, "_manual_hero", False):
                 self._set_hero_auto(str(self_hid), "loading_ocr")
@@ -672,6 +713,38 @@ class Engine:
             return self.set_enemies(locked, source="loading_ocr", slot_entries=tracker.slot_details)
         return None
 
+    def _complete_item_ids(self) -> frozenset[str]:
+        """缓存全量大件成装 ID 集合（用于关店期间「大件成装只进不出」防误删保护）。"""
+        ds = getattr(self.store, "dataset", None)
+        items_tbl = getattr(self.store, "items", None)
+        cache = getattr(self, "_complete_items_cache", None)
+        if cache is not None and cache[0] is ds and cache[1] is items_tbl:
+            return cache[2]
+        out: set[str] = set()
+        if ds is not None and hasattr(ds, "optional_table"):
+            meta = ds.optional_table("item_metadata.json")
+            if isinstance(meta, dict):
+                for iid, info in meta.items():
+                    if not isinstance(info, dict):
+                        continue
+                    cat = info.get("category")
+                    price = int(info.get("price") or 0)
+                    if cat == "complete_equipment" or price >= 2000:
+                        out.add(str(iid))
+        if isinstance(items_tbl, dict):
+            for iid, info in items_tbl.items():
+                if not isinstance(info, dict):
+                    continue
+                try:
+                    price = int(info.get("price") or 0)
+                except (TypeError, ValueError):
+                    price = 0
+                if price >= 2000:
+                    out.add(str(iid))
+        frozen = frozenset(out)
+        self._complete_items_cache = (ds, items_tbl, frozen)
+        return frozen
+
     def scan_inventory(
         self,
         img,
@@ -680,8 +753,9 @@ class Engine:
         frame_size: tuple[int, int] | None = None,
         crop_origin: tuple[int, int] = (0, 0),
         low_quality: bool = False,
+        shop_open: bool = False,
     ) -> dict | None:
-        """独立扫描底部 6 格装备栏并更新 state['inventory']（与商店是否打开解耦）。"""
+        """独立扫描底部 6 格装备栏并更新 state['inventory']（与商店是否打开解耦；关店期间大件成装只进不出）。"""
         if not getattr(self.settings, "shop_overlay", True):
             return None
         bank = self._ensure_item_bank()
@@ -706,6 +780,8 @@ class Engine:
             occluded_slots=inv.get("occluded_slots"),
             source="hud_inventory",
             low_quality=low_quality,
+            shop_open=shop_open,
+            locked_item_ids=self._complete_item_ids(),
         )
         self._set(inventory=inv_snap)
         return inv_snap
@@ -744,8 +820,10 @@ class Engine:
             missing_slots=inv_meta.get("missing_slots"),
             slot_items=inv_meta.get("slot_items"),
             occluded_slots=inv_meta.get("occluded_slots"),
-            source="hud_inventory",
+            source=inv_meta.get("source") or "hud_inventory",
             low_quality=(quality == "degraded"),
+            shop_open=True,
+            locked_item_ids=self._complete_item_ids(),
         )
         confirmed_owned = list(inv_snap["confirmed"])
         rec = self.shop_recommendations(owned_items=confirmed_owned)
@@ -852,6 +930,8 @@ class Engine:
             "anchor_px": raw.get("anchor_px"),
             "nav_hint": nav_hint,
             "rule_adjustments": (rec or {}).get("rule_adjustments") or [],
+            "counter_tips": (rec or {}).get("counter_tips") or [],
+            "augment_synergies": (rec or {}).get("augment_synergies") or [],
             "hud_scale": raw.get("hud_scale", 1.0),
             "timing_ms": raw.get("timing_ms"),
         }
@@ -1118,6 +1198,7 @@ class Engine:
                     owned.add(a_id)
                     owned.add(b_id)
             hero_obj = (self.store.heroes or {}).get(hid) or {}
+            enemy_rules_on = getattr(self.settings, "enemy_rules", True)
             rules = (
                 item_rules.recommend_rule_items(
                     stats,
@@ -1125,8 +1206,22 @@ class Engine:
                     hero_roles=hero_obj.get("roles") or [],
                     owned_items=owned,
                 )
-                if getattr(self.settings, "enemy_rules", True) and enemy_obj
+                if enemy_rules_on and enemy_obj
                 else []
+            )
+            counter_tips = (
+                item_rules.recommend_counter_tips(
+                    enemy_obj,
+                    hero_roles=hero_obj.get("roles") or [],
+                    owned_items=owned,
+                )
+                if enemy_rules_on and enemy_obj
+                else []
+            )
+            augment_synergies = item_rules.recommend_augment_synergy_items(
+                stats,
+                self.state.get("picked_augments") or (),
+                owned_items=owned,
             )
             rule_map = {r["item_id"]: r for r in rules}
             items_out = []
@@ -1191,6 +1286,8 @@ class Engine:
                 "next_components": next_components,
                 "items": items_out,
                 "rule_adjustments": rules,
+                "counter_tips": counter_tips,
+                "augment_synergies": augment_synergies,
                 "enemies": enemy_obj,
             }
 
@@ -1207,11 +1304,12 @@ class Engine:
             enemy_rules_on = getattr(self.settings, "enemy_rules", True)
             enemy_key = (
                 tuple(
-                    (h["hero_id"], bool(h.get("fed")), h.get("item_bias"))
+                    (h["hero_id"], bool(h.get("fed")), h.get("item_bias"), tuple(h.get("items") or ()))
                     for h in (enemies.get("heroes") or [])
                 )
                 if isinstance(enemies, dict)
                 else (),
+                tuple(self.state.get("allies") or ()),
                 enemy_rules_on,
             )
             if (self._panel_cache[0] == hid and self._panel_cache[1]
@@ -1671,7 +1769,7 @@ class Engine:
                 self._shop_view_cache.reset()
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
                               offer=None, evaluation=None,
-                              enemies=None, scoreboard=None,
+                              allies=[], enemies=None, scoreboard=None,
                               inventory=empty_inventory_state(),
                               shop=None, picked_augments=[])
 

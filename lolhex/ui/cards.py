@@ -1192,11 +1192,25 @@ class BuildsBoard(QWidget):
         prof = (enemies or {}).get("profile") or {}
         tags = prof.get("tags") or []
         names = "、".join(escape(h.get("name") or h["hero_id"]) for h in heroes)
-        counts = f"法伤 {prof.get('ap_count', 0)} · 物理 {prof.get('ad_count', 0)} · 坦克 {prof.get('tank_count', 0)} · 回复 {prof.get('heal_count', 0)}"
-        tag_html = " ".join(f"<b style='color:{theme.WARN}'>[{escape(t)}]</b>" for t in tags)
-        self._enemy_summary.setText(f"<b>敌方阵容：</b>{names}　<span style='color:{theme.MUTED}'>{counts}</span> {tag_html}")
+        counts = (
+            f"法伤 {prof.get('ap_count', 0)} · 物理 {prof.get('ad_count', 0)}"
+            f" · 坦克 {prof.get('tank_count', 0)} · 回复 {prof.get('heal_count', 0)}"
+            f" · 护盾 {prof.get('shield_count', 0)}"
+        )
+        tag_html = " ".join(f"<b style='color:{theme.WARN}'>[{escape(t)}]</b>" for t in tags[:4])
+        opening = (enemies or {}).get("opening_analysis") or (panel_data or {}).get("opening_analysis") or {}
+        open_line = opening.get("summary_line") or ""
+        open_html = (
+            f"<br><span style='color:{theme.TEXT_2}'><b>阵容对位分析</b>（规则推荐 · 非统计结论）：{escape(open_line)}</span>"
+            if open_line and rules_on
+            else ""
+        )
+        self._enemy_summary.setText(
+            f"<b>敌方阵容：</b>{names}　<span style='color:{theme.MUTED}'>{counts}</span> {tag_html}{open_html}"
+        )
 
         rules = (panel_data or {}).get("rule_adjustments") or []
+        tips = (panel_data or {}).get("counter_tips") or []
         if not rules_on:
             self._enemy_rules_box.show()
             self._enemy_rules_lay.addWidget(theme.mark(QLabel("已在设置中关闭「按敌方阵容规则提示抗性装备」"), muted=True))
@@ -1205,7 +1219,7 @@ class BuildsBoard(QWidget):
             self._enemy_rules_box.show()
             self._enemy_rules_lay.addWidget(theme.mark(QLabel("选择我方英雄后，这里会结合该英雄常出装给出针对性抗性建议"), muted=True))
             return
-        if not rules:
+        if not rules and not tips:
             self._enemy_rules_box.show()
             self._enemy_rules_lay.addWidget(theme.mark(QLabel("当前敌方伤害构成较均衡，按上方常规核心出装即可"), muted=True))
             return
@@ -1224,13 +1238,23 @@ class BuildsBoard(QWidget):
             tv.addWidget(QLabel(f"<b style='color:{theme.WARN}'>{escape(r.get('name') or iid)}</b>"))
             extra = f" · 胜率 {_pct(r.get('base_win'))}" if show_win and r.get("base_win") is not None else ""
             tv.addWidget(theme.mark(QLabel(f"持有 {_pct(r.get('base_pick'))}{extra}"), muted=True))
-            reason = r.get("rule_reason") or ""
+            reason = r.get("component_tip") or r.get("rule_reason") or ""
             if reason:
                 rlab = theme.mark(QLabel(reason), secondary=True)
                 rlab.setWordWrap(True)
                 tv.addWidget(rlab)
             rl.addLayout(tv, 1)
             self._enemy_rules_lay.addWidget(rc, 1)
+        if not rules and tips:
+            tip_box = _frame("ruleCard")
+            tl = QVBoxLayout(tip_box)
+            tl.setContentsMargins(10, 8, 10, 8)
+            tl.setSpacing(3)
+            for t in tips[:2]:
+                tlab = theme.mark(QLabel(f"· {t.get('text') or ''}（规则推荐 · 非统计结论）"), secondary=True)
+                tlab.setWordWrap(True)
+                tl.addWidget(tlab)
+            self._enemy_rules_lay.addWidget(tip_box, 1)
 
 
 class AugmentsBoard(QWidget):

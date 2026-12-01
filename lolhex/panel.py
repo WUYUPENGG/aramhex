@@ -111,6 +111,15 @@ def hero_panel(
         if enemy_rules and enemies and shop_stats
         else []
     )
+    counter_tips = (
+        item_rules.recommend_counter_tips(
+            enemies,
+            hero_roles=(hero_obj or {}).get("roles") or [],
+        )
+        if enemy_rules and enemies
+        else []
+    )
+    opening_analysis = (enemies or {}).get("opening_analysis") if isinstance(enemies, dict) else None
     augment_item_hints: dict[str, dict] = {}
     if hasattr(store, "augment_items"):
         hint = store.augment_items(hid, recommend.WEAPON_OF_DESTINY)
@@ -131,5 +140,7 @@ def hero_panel(
         "item_stats": item_stats,
         "shop_stats": shop_stats,
         "rule_adjustments": rule_adjustments,
+        "counter_tips": counter_tips,
+        "opening_analysis": opening_analysis,
         "augment_item_hints": augment_item_hints,
     }

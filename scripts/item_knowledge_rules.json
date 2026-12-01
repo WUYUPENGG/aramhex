@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "disclaimer": "规则知识 · 非统计结论",
+  "trap_thresholds": {
+    "min_games": 200000,
+    "max_win_rate": 0.455
+  },
+  "counter_scenarios": {
+    "anti_heal": {
+      "label": "克制高回复/吸血",
+      "priority": 100,
+      "trigger_enemies": ["16", "267", "36", "8", "266", "517", "50", "141", "122", "19", "48", "350", "235"],
+      "trigger_items": ["3072", "3153", "3083", "3065", "6617", "4633", "2517"],
+      "trigger_augments": ["1037"],
+      "prefer_component_first": true,
+      "avoid_early_complete": ["6609", "3165"],
+      "advice": "敌方高回复/吸血威胁，优先补 800g 重伤小件卡节奏，避免过早裸合低性价比重伤大件",
+      "items_by_role": {
+        "ad": [
+          {"item_id": "3123", "stage": "component", "note": "800g 性价比最高，先卡小件"},
+          {"item_id": "3033", "stage": "complete", "note": "后期补穿甲再合大件"}
+        ],
+        "ap": [
+          {"item_id": "3916", "stage": "component", "note": "800g 持续 AOE 法师收益极高"},
+          {"item_id": "3165", "stage": "complete", "note": "仅在后期格子紧时再升级"}
+        ],
+        "tank": [
+          {"item_id": "3076", "stage": "component", "note": "800g 对抗普攻吸血性价比极高"},
+          {"item_id": "3075", "stage": "complete", "note": "2450g 便宜成型快"}
+        ]
+      }
+    },
+    "anti_shield": {
+      "label": "克制厚护盾/软辅",
+      "priority": 95,
+      "trigger_enemies": ["43", "117", "40", "223", "25", "147", "497", "37", "875", "888"],
+      "trigger_items": ["3190", "6617", "3107", "3053", "2504"],
+      "trigger_augments": ["1037", "1018"],
+      "prefer_component_first": false,
+      "avoid_early_complete": [],
+      "advice": "敌方护盾厚度高，物理/刺客位第 2–3 件出巨蛇之牙（2500g）性价比极高",
+      "items_by_role": {
+        "ad": [
+          {"item_id": "6695", "stage": "complete", "note": "2500g 破盾神装，物理位高收益"}
+        ],
+        "ap": [
+          {"item_id": "4645", "stage": "complete", "note": "AP 缺直接破盾装，优先影焰补斩杀爆发"},
+          {"item_id": "3135", "stage": "complete", "note": "法穿硬灌护盾"}
+        ]
+      }
+    },
+    "anti_hp_tank": {
+      "label": "克制高血量/心之钢前排",
+      "priority": 90,
+      "trigger_enemies": ["36", "516", "223", "875", "54", "78", "14", "31", "32", "57"],
+      "trigger_items": ["3084", "3083", "2502", "6665", "3065"],
+      "trigger_augments": ["1041", "1152", "1018"],
+      "prefer_component_first": false,
+      "avoid_early_complete": [],
+      "advice": "敌方前排堆高血量/双抗（心之钢/歌利亚），优先百分比血量伤与百分比穿透",
+      "items_by_role": {
+        "ap": [
+          {"item_id": "6653", "stage": "complete", "note": "百分比最大生命值灼烧"},
+          {"item_id": "3135", "stage": "complete", "note": "百分比法穿打双抗前排"}
+        ],
+        "ad": [
+          {"item_id": "3036", "stage": "complete", "note": "百分比护甲穿透"},
+          {"item_id": "3153", "stage": "complete", "note": "百分比当前生命值普攻特效"}
+        ],
+        "fighter": [
+          {"item_id": "3071", "stage": "complete", "note": "团队削甲 + 血量拉扯"},
+          {"item_id": "3153", "stage": "complete", "note": "打高血量前排"}
+        ]
+      }
+    },
+    "anti_crit_as": {
+      "label": "克制暴击/攻速/法爆核心",
+      "priority": 85,
+      "trigger_enemies": [],
+      "trigger_items": ["3031", "6676", "3032", "3124", "3153"],
+      "trigger_augments": ["1048", "1225", "1092"],
+      "prefer_component_first": false,
+      "avoid_early_complete": [],
+      "advice": "敌方暴击/攻速/法爆核心起飞，前排优先冰霜之心（2500g）或兰顿之兆（减暴击伤）",
+      "items_by_role": {
+        "tank": [
+          {"item_id": "3110", "stage": "complete", "note": "2500g 极高性价比克攻速/双刀流"},
+          {"item_id": "3143", "stage": "complete", "note": "直接减暴击伤害，克无尽/珠光护手"}
+        ],
+        "fighter": [
+          {"item_id": "6333", "stage": "complete", "note": "全模式高胜率物理承伤核心"},
+          {"item_id": "3143", "stage": "complete", "note": "克高暴击爆发"}
+        ]
+      }
+    },
+    "anti_ap_burst_poke": {
+      "label": "克制高发育 AP 爆发/长手消耗",
+      "priority": 80,
+      "trigger_enemies": [],
+      "trigger_items": ["4645", "3089", "2503", "6655", "6653"],
+      "trigger_augments": ["1045", "1068", "1388", "1030"],
+      "prefer_component_first": false,
+      "avoid_early_complete": [],
+      "advice": "敌方法核发育领先或长手 Poke 重，坦克出败魔/自然之力、战士出饮魔刀、法师出女妖",
+      "items_by_role": {
+        "tank": [
+          {"item_id": "2504", "stage": "complete", "note": "法术护盾极克长手 Poke"},
+          {"item_id": "4401", "stage": "complete", "note": "克高频持续灼烧/面具火炬"}
+        ],
+        "ad": [
+          {"item_id": "3156", "stage": "complete", "note": "AD/战士高胜率防法爆保命装"},
+          {"item_id": "3814", "stage": "complete", "note": "法术护盾防先手"}
+        ],
+        "ap": [
+          {"item_id": "3102", "stage": "complete", "note": "法术护盾防开团秒杀"}
+        ]
+      }
+    },
+    "anti_ad_burst_cc": {
+      "label": "克制物理刺客爆发/强开",
+      "priority": 80,
+      "trigger_enemies": [],
+      "trigger_items": ["126697", "6676", "6696", "3142", "3074"],
+      "trigger_augments": ["1058"],
+      "prefer_component_first": false,
+      "avoid_early_complete": [],
+      "advice": "敌方物理爆发核心发育领先，优先补护甲/保命装防进场秒杀",
+      "items_by_role": {
+        "ap": [
+          {"item_id": "3157", "stage": "complete", "note": "金身规避刺客爆发进场"}
+        ],
+        "fighter": [
+          {"item_id": "6333", "stage": "complete", "note": "物理减伤延迟结算，战士必选保命"},
+          {"item_id": "3053", "stage": "complete", "note": "高额护盾+韧性防集火"}
+        ],
+        "ad": [
+          {"item_id": "3814", "stage": "complete", "note": "护盾防突进控制"},
+          {"item_id": "3026", "stage": "complete", "note": "复活甲兜底"},
+          {"item_id": "3139", "stage": "complete", "note": "解控水银防强开点控"}
+        ],
+        "tank": [
+          {"item_id": "2502", "stage": "complete", "note": "2800g 团战持续回血+护甲"},
+          {"item_id": "3075", "stage": "complete", "note": "反伤+重伤限制物理突进"}
+        ]
+      }
+    }
+  },
+  "augment_synergies": {
+    "crit_spell": {
+      "label": "法爆/技能暴击流",
+      "augment_ids": ["1048", "1092"],
+      "boost_items": ["4645", "3089", "3031", "6676", "123430"],
+      "note": "拿到珠光护手/易损后优先高爆发与暴击加成装"
+    },
+    "burn_haste": {
+      "label": "高频技能/灼烧流",
+      "augment_ids": ["1045", "1068", "1388", "1030", "1058"],
+      "boost_items": ["2503", "6653", "4629", "3161", "2517"],
+      "note": "高频释放技能优先灼烧与技能急速装备"
+    },
+    "hp_stack": {
+      "label": "血量成长/巨坦流",
+      "augment_ids": ["1041", "1152", "1018"],
+      "boost_items": ["3084", "3083", "2502", "4633", "3748", "2501"],
+      "note": "血量成长海克斯优先心之钢/狂徒/血量转化伤害装"
+    },
+    "shield_heal": {
+      "label": "护盾/治疗强化流",
+      "augment_ids": ["1037"],
+      "boost_items": ["6617", "3107", "3065", "6616", "3504"],
+      "note": "急救用具优先护盾治疗加成与救赎/月石"
+    },
+    "onhit_as": {
+      "label": "攻速/特效双刀流",
+      "augment_ids": ["1225"],
+      "boost_items": ["3153", "3124", "3091", "3032", "6672"],
+      "note": "双刀流优先特效与高攻速核心"
+    }
+  }
+}

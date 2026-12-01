@@ -1342,8 +1342,16 @@ class ControlPanel(QWidget):
         prof = enemies.get("profile") or {}
         if heroes:
             names = "/".join(escape(h.get("name") or str(h["hero_id"])) for h in heroes[:5])
-            tags = " ".join(f"<span style='color:#fbbf24'>[{escape(t)}]</span>" for t in (prof.get("tags") or ())[:2])
-            self.enemy_summary_label.setText(f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}".strip())
+            tags = " ".join(f"<span style='color:#fbbf24'>[{escape(t)}]</span>" for t in (prof.get("tags") or ())[:3])
+            adv = (prof.get("advantage_heroes") or [])
+            adv_html = ""
+            if adv and adv[0].get("fed"):
+                a0 = adv[0]
+                kda_p = f"({a0['kda']})" if a0.get("kda") else ""
+                adv_html = f" <span style='color:#fca5a5'>⚠优势:{escape(a0['name'])}{escape(kda_p)}</span>"
+            self.enemy_summary_label.setText(
+                f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}{adv_html}".strip()
+            )
         else:
             self.enemy_summary_label.setText("<span style='color:#94a3b8'>敌方阵容：按 Tab 自动扫或点右侧设置</span>")
         sig = tuple(str(h["hero_id"]) for h in heroes)

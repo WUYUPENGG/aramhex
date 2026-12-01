@@ -1,0 +1,1858 @@
+{
+  "schema_version": 1,
+  "generated": "2026-12-02",
+  "patch": "16.23",
+  "dataset_seq": 22,
+  "dataset_snapshot": "2026-11-26T09:00:00+08:00",
+  "static_generated": "2026-11-30",
+  "disclaimer": "规则知识 · 非统计结论",
+  "high_value_pool": {
+    "fighter": [
+      {
+        "item_id": "3032",
+        "name": "育恩塔尔荒野箭",
+        "price": 3000,
+        "role_win": 0.5631,
+        "role_games": 1243422,
+        "role_heroes_5pct": 5,
+        "types": [
+          "Damage",
+          "CriticalStrike",
+          "AttackSpeed"
+        ]
+      },
+      {
+        "item_id": "6672",
+        "name": "海妖杀手",
+        "price": 3000,
+        "role_win": 0.536,
+        "role_games": 573768,
+        "role_heroes_5pct": 6,
+        "types": [
+          "Damage",
+          "AttackSpeed",
+          "OnHit",
+          "NonbootsMovement"
+        ]
+      },
+      {
+        "item_id": "2517",
+        "name": "无穷饥渴",
+        "price": 3100,
+        "role_win": 0.533,
+        "role_games": 4545504,
+        "role_heroes_5pct": 42,
+        "types": [
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "Tenacity",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2510",
+        "name": "黄昏与黎明",
+        "price": 3100,
+        "role_win": 0.5317,
+        "role_games": 2031427,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Health",
+          "AttackSpeed",
+          "SpellDamage",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6333",
+        "name": "死亡之舞",
+        "price": 3300,
+        "role_win": 0.5283,
+        "role_games": 8235561,
+        "role_heroes_5pct": 45,
+        "types": [
+          "Armor",
+          "Damage",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2501",
+        "name": "霸王血铠",
+        "price": 3300,
+        "role_win": 0.5225,
+        "role_games": 2233550,
+        "role_heroes_5pct": 28,
+        "types": [
+          "Health",
+          "Damage"
+        ]
+      },
+      {
+        "item_id": "3036",
+        "name": "多米尼克领主的致意",
+        "price": 3300,
+        "role_win": 0.5193,
+        "role_games": 3033152,
+        "role_heroes_5pct": 30,
+        "types": [
+          "Damage",
+          "CriticalStrike",
+          "ArmorPenetration"
+        ]
+      },
+      {
+        "item_id": "2503",
+        "name": "黯炎火炬",
+        "price": 2800,
+        "role_win": 0.519,
+        "role_games": 989947,
+        "role_heroes_5pct": 5,
+        "types": [
+          "SpellDamage",
+          "Mana",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3153",
+        "name": "破败王者之刃",
+        "price": 3200,
+        "role_win": 0.5188,
+        "role_games": 3708158,
+        "role_heroes_5pct": 19,
+        "types": [
+          "Damage",
+          "AttackSpeed",
+          "LifeSteal",
+          "Slow",
+          "OnHit"
+        ]
+      },
+      {
+        "item_id": "3031",
+        "name": "无尽之刃",
+        "price": 3500,
+        "role_win": 0.5186,
+        "role_games": 4879801,
+        "role_heroes_5pct": 30,
+        "types": [
+          "CriticalStrike",
+          "Damage"
+        ]
+      },
+      {
+        "item_id": "3091",
+        "name": "智慧末刃",
+        "price": 2800,
+        "role_win": 0.5145,
+        "role_games": 773115,
+        "role_heroes_5pct": 8,
+        "types": [
+          "SpellBlock",
+          "AttackSpeed",
+          "OnHit",
+          "Tenacity"
+        ]
+      },
+      {
+        "item_id": "3156",
+        "name": "玛莫提乌斯之噬",
+        "price": 3100,
+        "role_win": 0.5141,
+        "role_games": 426623,
+        "role_heroes_5pct": 6,
+        "types": [
+          "SpellBlock",
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "AbilityHaste"
+        ]
+      }
+    ],
+    "assassin": [
+      {
+        "item_id": "2517",
+        "name": "无穷饥渴",
+        "price": 3100,
+        "role_win": 0.5483,
+        "role_games": 3081423,
+        "role_heroes_5pct": 27,
+        "types": [
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "Tenacity",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6333",
+        "name": "死亡之舞",
+        "price": 3300,
+        "role_win": 0.5413,
+        "role_games": 5272396,
+        "role_heroes_5pct": 26,
+        "types": [
+          "Armor",
+          "Damage",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3032",
+        "name": "育恩塔尔荒野箭",
+        "price": 3000,
+        "role_win": 0.5368,
+        "role_games": 1768924,
+        "role_heroes_5pct": 9,
+        "types": [
+          "Damage",
+          "CriticalStrike",
+          "AttackSpeed"
+        ]
+      },
+      {
+        "item_id": "3161",
+        "name": "朔极之矛",
+        "price": 3100,
+        "role_win": 0.5301,
+        "role_games": 673627,
+        "role_heroes_5pct": 6,
+        "types": [
+          "Health",
+          "Damage",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3073",
+        "name": "海克斯注力刚壁",
+        "price": 3000,
+        "role_win": 0.5245,
+        "role_games": 470763,
+        "role_heroes_5pct": 5,
+        "types": [
+          "Health",
+          "Damage",
+          "AttackSpeed",
+          "CooldownReduction",
+          "NonbootsMovement",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3072",
+        "name": "饮血剑",
+        "price": 3400,
+        "role_win": 0.5233,
+        "role_games": 959599,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Damage",
+          "LifeSteal"
+        ]
+      },
+      {
+        "item_id": "3074",
+        "name": "贪欲九头蛇",
+        "price": 3300,
+        "role_win": 0.5222,
+        "role_games": 1075462,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Damage",
+          "LifeSteal",
+          "CooldownReduction",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3065",
+        "name": "振奋盔甲",
+        "price": 2700,
+        "role_win": 0.521,
+        "role_games": 645057,
+        "role_heroes_5pct": 8,
+        "types": [
+          "Health",
+          "SpellBlock",
+          "HealthRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2503",
+        "name": "黯炎火炬",
+        "price": 2800,
+        "role_win": 0.5205,
+        "role_games": 652403,
+        "role_heroes_5pct": 5,
+        "types": [
+          "SpellDamage",
+          "Mana",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3156",
+        "name": "玛莫提乌斯之噬",
+        "price": 3100,
+        "role_win": 0.5196,
+        "role_games": 368851,
+        "role_heroes_5pct": 5,
+        "types": [
+          "SpellBlock",
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3036",
+        "name": "多米尼克领主的致意",
+        "price": 3300,
+        "role_win": 0.5194,
+        "role_games": 4333362,
+        "role_heroes_5pct": 29,
+        "types": [
+          "Damage",
+          "CriticalStrike",
+          "ArmorPenetration"
+        ]
+      },
+      {
+        "item_id": "3091",
+        "name": "智慧末刃",
+        "price": 2800,
+        "role_win": 0.5178,
+        "role_games": 666744,
+        "role_heroes_5pct": 6,
+        "types": [
+          "SpellBlock",
+          "AttackSpeed",
+          "OnHit",
+          "Tenacity"
+        ]
+      }
+    ],
+    "mage": [
+      {
+        "item_id": "6616",
+        "name": "流水法杖",
+        "price": 2250,
+        "role_win": 0.5623,
+        "role_games": 468633,
+        "role_heroes_5pct": 10,
+        "types": [
+          "SpellDamage",
+          "ManaRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6621",
+        "name": "黎明核心",
+        "price": 2500,
+        "role_win": 0.548,
+        "role_games": 743790,
+        "role_heroes_5pct": 10,
+        "types": [
+          "SpellDamage",
+          "ManaRegen"
+        ]
+      },
+      {
+        "item_id": "2530",
+        "name": "歌之权冠",
+        "price": 2250,
+        "role_win": 0.5405,
+        "role_games": 1246354,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Health",
+          "Mana",
+          "ManaRegen",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3504",
+        "name": "炽热香炉",
+        "price": 2200,
+        "role_win": 0.5374,
+        "role_games": 804065,
+        "role_heroes_5pct": 10,
+        "types": [
+          "AttackSpeed",
+          "SpellDamage",
+          "ManaRegen",
+          "NonbootsMovement"
+        ]
+      },
+      {
+        "item_id": "124011",
+        "name": "花晓之剑",
+        "price": 2350,
+        "role_win": 0.536,
+        "role_games": 185517,
+        "role_heroes_5pct": 9,
+        "types": [
+          "Health",
+          "SpellDamage",
+          "CooldownReduction",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2517",
+        "name": "无穷饥渴",
+        "price": 3100,
+        "role_win": 0.5336,
+        "role_games": 606411,
+        "role_heroes_5pct": 6,
+        "types": [
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "Tenacity",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6617",
+        "name": "月石再生器",
+        "price": 2200,
+        "role_win": 0.5326,
+        "role_games": 1305934,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Health",
+          "SpellDamage",
+          "ManaRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2510",
+        "name": "黄昏与黎明",
+        "price": 3100,
+        "role_win": 0.5285,
+        "role_games": 1618949,
+        "role_heroes_5pct": 8,
+        "types": [
+          "Health",
+          "AttackSpeed",
+          "SpellDamage",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3087",
+        "name": "斯塔缇克电刃",
+        "price": 3000,
+        "role_win": 0.5178,
+        "role_games": 863004,
+        "role_heroes_5pct": 5,
+        "types": [
+          "Damage",
+          "AttackSpeed",
+          "SpellDamage",
+          "OnHit",
+          "NonbootsMovement"
+        ]
+      },
+      {
+        "item_id": "3121",
+        "name": "末日寒冬",
+        "price": 2400,
+        "role_win": 0.5158,
+        "role_games": 608580,
+        "role_heroes_5pct": 7,
+        "types": [
+          "Health",
+          "Mana",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3302",
+        "name": "界弓",
+        "price": 3000,
+        "role_win": 0.5151,
+        "role_games": 902919,
+        "role_heroes_5pct": 5,
+        "types": [
+          "Damage",
+          "AttackSpeed",
+          "OnHit",
+          "MagicPenetration",
+          "ArmorPenetration"
+        ]
+      },
+      {
+        "item_id": "2503",
+        "name": "黯炎火炬",
+        "price": 2800,
+        "role_win": 0.5141,
+        "role_games": 8376794,
+        "role_heroes_5pct": 41,
+        "types": [
+          "SpellDamage",
+          "Mana",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      }
+    ],
+    "marksman": [
+      {
+        "item_id": "2517",
+        "name": "无穷饥渴",
+        "price": 3100,
+        "role_win": 0.5446,
+        "role_games": 1220432,
+        "role_heroes_5pct": 10,
+        "types": [
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "Tenacity",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2510",
+        "name": "黄昏与黎明",
+        "price": 3100,
+        "role_win": 0.5302,
+        "role_games": 848036,
+        "role_heroes_5pct": 5,
+        "types": [
+          "Health",
+          "AttackSpeed",
+          "SpellDamage",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2503",
+        "name": "黯炎火炬",
+        "price": 2800,
+        "role_win": 0.521,
+        "role_games": 1754911,
+        "role_heroes_5pct": 6,
+        "types": [
+          "SpellDamage",
+          "Mana",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6653",
+        "name": "兰德里的折磨",
+        "price": 3000,
+        "role_win": 0.5206,
+        "role_games": 2087118,
+        "role_heroes_5pct": 6,
+        "types": [
+          "Health",
+          "SpellDamage"
+        ]
+      },
+      {
+        "item_id": "3089",
+        "name": "灭世者的死亡之帽",
+        "price": 3500,
+        "role_win": 0.5154,
+        "role_games": 2979316,
+        "role_heroes_5pct": 11,
+        "types": [
+          "SpellDamage"
+        ]
+      },
+      {
+        "item_id": "3302",
+        "name": "界弓",
+        "price": 3000,
+        "role_win": 0.5146,
+        "role_games": 897527,
+        "role_heroes_5pct": 7,
+        "types": [
+          "Damage",
+          "AttackSpeed",
+          "OnHit",
+          "MagicPenetration",
+          "ArmorPenetration"
+        ]
+      },
+      {
+        "item_id": "4646",
+        "name": "风暴狂涌",
+        "price": 2800,
+        "role_win": 0.5129,
+        "role_games": 914570,
+        "role_heroes_5pct": 7,
+        "types": [
+          "SpellDamage",
+          "GoldPer",
+          "NonbootsMovement",
+          "MagicPenetration"
+        ]
+      },
+      {
+        "item_id": "6696",
+        "name": "公理圆弧",
+        "price": 2750,
+        "role_win": 0.5101,
+        "role_games": 2195919,
+        "role_heroes_5pct": 10,
+        "types": [
+          "Damage",
+          "ArmorPenetration",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "4645",
+        "name": "影焰",
+        "price": 3200,
+        "role_win": 0.5078,
+        "role_games": 3415122,
+        "role_heroes_5pct": 11,
+        "types": [
+          "SpellDamage",
+          "MagicPenetration"
+        ]
+      },
+      {
+        "item_id": "3072",
+        "name": "饮血剑",
+        "price": 3400,
+        "role_win": 0.5074,
+        "role_games": 2762052,
+        "role_heroes_5pct": 23,
+        "types": [
+          "Damage",
+          "LifeSteal"
+        ]
+      },
+      {
+        "item_id": "3135",
+        "name": "虚空之杖",
+        "price": 3000,
+        "role_win": 0.5064,
+        "role_games": 997209,
+        "role_heroes_5pct": 9,
+        "types": [
+          "MagicPenetration",
+          "SpellDamage"
+        ]
+      },
+      {
+        "item_id": "3036",
+        "name": "多米尼克领主的致意",
+        "price": 3300,
+        "role_win": 0.5063,
+        "role_games": 7655087,
+        "role_heroes_5pct": 27,
+        "types": [
+          "Damage",
+          "CriticalStrike",
+          "ArmorPenetration"
+        ]
+      }
+    ],
+    "tank": [
+      {
+        "item_id": "2510",
+        "name": "黄昏与黎明",
+        "price": 3100,
+        "role_win": 0.5445,
+        "role_games": 1644173,
+        "role_heroes_5pct": 7,
+        "types": [
+          "Health",
+          "AttackSpeed",
+          "SpellDamage",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "4633",
+        "name": "裂隙制造者",
+        "price": 3100,
+        "role_win": 0.5433,
+        "role_games": 1329469,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Health",
+          "SpellDamage",
+          "CooldownReduction",
+          "SpellVamp"
+        ]
+      },
+      {
+        "item_id": "2501",
+        "name": "霸王血铠",
+        "price": 3300,
+        "role_win": 0.5212,
+        "role_games": 2041122,
+        "role_heroes_5pct": 24,
+        "types": [
+          "Health",
+          "Damage"
+        ]
+      },
+      {
+        "item_id": "3110",
+        "name": "冰霜之心",
+        "price": 2500,
+        "role_win": 0.5187,
+        "role_games": 632933,
+        "role_heroes_5pct": 14,
+        "types": [
+          "Armor",
+          "Mana",
+          "Aura",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3083",
+        "name": "狂徒铠甲",
+        "price": 3100,
+        "role_win": 0.517,
+        "role_games": 7278475,
+        "role_heroes_5pct": 42,
+        "types": [
+          "Health",
+          "HealthRegen"
+        ]
+      },
+      {
+        "item_id": "2517",
+        "name": "无穷饥渴",
+        "price": 3100,
+        "role_win": 0.515,
+        "role_games": 1455592,
+        "role_heroes_5pct": 16,
+        "types": [
+          "Damage",
+          "LifeSteal",
+          "SpellVamp",
+          "Tenacity",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3068",
+        "name": "日炎圣盾",
+        "price": 2800,
+        "role_win": 0.5129,
+        "role_games": 721162,
+        "role_heroes_5pct": 14,
+        "types": [
+          "Health",
+          "Armor",
+          "Aura",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2502",
+        "name": "无终恨意",
+        "price": 2800,
+        "role_win": 0.5123,
+        "role_games": 5415993,
+        "role_heroes_5pct": 41,
+        "types": [
+          "Health",
+          "Armor",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6333",
+        "name": "死亡之舞",
+        "price": 3300,
+        "role_win": 0.5076,
+        "role_games": 2665978,
+        "role_heroes_5pct": 19,
+        "types": [
+          "Armor",
+          "Damage",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6665",
+        "name": "千变者贾修",
+        "price": 3200,
+        "role_win": 0.5071,
+        "role_games": 3344521,
+        "role_heroes_5pct": 39,
+        "types": [
+          "Health",
+          "SpellBlock",
+          "Armor",
+          "MagicResist"
+        ]
+      },
+      {
+        "item_id": "6664",
+        "name": "璀璨回响",
+        "price": 2800,
+        "role_win": 0.5062,
+        "role_games": 1087835,
+        "role_heroes_5pct": 22,
+        "types": [
+          "Health",
+          "SpellBlock",
+          "HealthRegen",
+          "Aura",
+          "MagicResist",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3065",
+        "name": "振奋盔甲",
+        "price": 2700,
+        "role_win": 0.5052,
+        "role_games": 3579604,
+        "role_heroes_5pct": 41,
+        "types": [
+          "Health",
+          "SpellBlock",
+          "HealthRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      }
+    ],
+    "support": [
+      {
+        "item_id": "6616",
+        "name": "流水法杖",
+        "price": 2250,
+        "role_win": 0.564,
+        "role_games": 476894,
+        "role_heroes_5pct": 10,
+        "types": [
+          "SpellDamage",
+          "ManaRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "6621",
+        "name": "黎明核心",
+        "price": 2500,
+        "role_win": 0.5495,
+        "role_games": 779639,
+        "role_heroes_5pct": 11,
+        "types": [
+          "SpellDamage",
+          "ManaRegen"
+        ]
+      },
+      {
+        "item_id": "124011",
+        "name": "花晓之剑",
+        "price": 2350,
+        "role_win": 0.5422,
+        "role_games": 306606,
+        "role_heroes_5pct": 11,
+        "types": [
+          "Health",
+          "SpellDamage",
+          "CooldownReduction",
+          "OnHit",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2530",
+        "name": "歌之权冠",
+        "price": 2250,
+        "role_win": 0.5417,
+        "role_games": 1277181,
+        "role_heroes_5pct": 13,
+        "types": [
+          "Health",
+          "Mana",
+          "ManaRegen",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3504",
+        "name": "炽热香炉",
+        "price": 2200,
+        "role_win": 0.5391,
+        "role_games": 833492,
+        "role_heroes_5pct": 10,
+        "types": [
+          "AttackSpeed",
+          "SpellDamage",
+          "ManaRegen",
+          "NonbootsMovement"
+        ]
+      },
+      {
+        "item_id": "6617",
+        "name": "月石再生器",
+        "price": 2200,
+        "role_win": 0.5336,
+        "role_games": 1346513,
+        "role_heroes_5pct": 12,
+        "types": [
+          "Health",
+          "SpellDamage",
+          "ManaRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "4633",
+        "name": "裂隙制造者",
+        "price": 3100,
+        "role_win": 0.5263,
+        "role_games": 1050367,
+        "role_heroes_5pct": 6,
+        "types": [
+          "Health",
+          "SpellDamage",
+          "CooldownReduction",
+          "SpellVamp"
+        ]
+      },
+      {
+        "item_id": "3083",
+        "name": "狂徒铠甲",
+        "price": 3100,
+        "role_win": 0.5183,
+        "role_games": 3355587,
+        "role_heroes_5pct": 15,
+        "types": [
+          "Health",
+          "HealthRegen"
+        ]
+      },
+      {
+        "item_id": "3107",
+        "name": "救赎",
+        "price": 2300,
+        "role_win": 0.5137,
+        "role_games": 414133,
+        "role_heroes_5pct": 10,
+        "types": [
+          "SpellDamage",
+          "ManaRegen",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "3084",
+        "name": "心之钢",
+        "price": 3000,
+        "role_win": 0.5134,
+        "role_games": 4728468,
+        "role_heroes_5pct": 15,
+        "types": [
+          "Health",
+          "HealthRegen"
+        ]
+      },
+      {
+        "item_id": "3110",
+        "name": "冰霜之心",
+        "price": 2500,
+        "role_win": 0.5122,
+        "role_games": 329858,
+        "role_heroes_5pct": 8,
+        "types": [
+          "Armor",
+          "Mana",
+          "Aura",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      },
+      {
+        "item_id": "2503",
+        "name": "黯炎火炬",
+        "price": 2800,
+        "role_win": 0.5107,
+        "role_games": 3824513,
+        "role_heroes_5pct": 20,
+        "types": [
+          "SpellDamage",
+          "Mana",
+          "CooldownReduction",
+          "AbilityHaste"
+        ]
+      }
+    ]
+  },
+  "counter_scenarios": {
+    "anti_heal": {
+      "label": "克制高回复/吸血",
+      "priority": 100,
+      "prefer_component_first": true,
+      "advice": "敌方高回复/吸血威胁，优先补 800g 重伤小件卡节奏，避免过早裸合低性价比重伤大件",
+      "trigger_enemies": [
+        "16",
+        "267",
+        "36",
+        "8",
+        "266",
+        "517",
+        "50",
+        "141",
+        "122",
+        "19",
+        "48",
+        "350",
+        "235"
+      ],
+      "trigger_items": [
+        "3072",
+        "3153",
+        "3083",
+        "3065",
+        "6617",
+        "4633",
+        "2517"
+      ],
+      "trigger_augments": [
+        {
+          "id": "1037",
+          "name": "急救用具"
+        }
+      ],
+      "avoid_early_complete": [
+        {
+          "item_id": "6609",
+          "name": "炼金朋克链锯剑",
+          "win": 0.4046,
+          "price": 3000
+        },
+        {
+          "item_id": "3165",
+          "name": "莫雷洛秘典",
+          "win": 0.4431,
+          "price": 2850
+        }
+      ],
+      "items_by_role": {
+        "ad": [
+          {
+            "item_id": "3123",
+            "name": "死刑宣告",
+            "price": 800,
+            "stage": "component",
+            "win": 0.3756,
+            "games": 493738,
+            "heroes_5pct": 0,
+            "note": "800g 性价比最高，先卡小件"
+          },
+          {
+            "item_id": "3033",
+            "name": "凡性的提醒",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.4706,
+            "games": 2931864,
+            "heroes_5pct": 44,
+            "note": "后期补穿甲再合大件"
+          }
+        ],
+        "ap": [
+          {
+            "item_id": "3916",
+            "name": "湮灭宝珠",
+            "price": 800,
+            "stage": "component",
+            "win": 0.451,
+            "games": 1758368,
+            "heroes_5pct": 31,
+            "note": "800g 持续 AOE 法师收益极高"
+          },
+          {
+            "item_id": "3165",
+            "name": "莫雷洛秘典",
+            "price": 2850,
+            "stage": "complete",
+            "win": 0.4431,
+            "games": 2595095,
+            "heroes_5pct": 39,
+            "note": "仅在后期格子紧时再升级"
+          }
+        ],
+        "tank": [
+          {
+            "item_id": "3076",
+            "name": "棘刺背心",
+            "price": 800,
+            "stage": "component",
+            "win": 0.4635,
+            "games": 878515,
+            "heroes_5pct": 21,
+            "note": "800g 对抗普攻吸血性价比极高"
+          },
+          {
+            "item_id": "3075",
+            "name": "荆棘之甲",
+            "price": 2450,
+            "stage": "complete",
+            "win": 0.4785,
+            "games": 4806283,
+            "heroes_5pct": 47,
+            "note": "2450g 便宜成型快"
+          }
+        ]
+      }
+    },
+    "anti_shield": {
+      "label": "克制厚护盾/软辅",
+      "priority": 95,
+      "prefer_component_first": false,
+      "advice": "敌方护盾厚度高，物理/刺客位第 2–3 件出巨蛇之牙（2500g）性价比极高",
+      "trigger_enemies": [
+        "43",
+        "117",
+        "40",
+        "223",
+        "25",
+        "147",
+        "497",
+        "37",
+        "875",
+        "888"
+      ],
+      "trigger_items": [
+        "3190",
+        "6617",
+        "3107",
+        "3053",
+        "2504"
+      ],
+      "trigger_augments": [
+        {
+          "id": "1037",
+          "name": "急救用具"
+        },
+        {
+          "id": "1018",
+          "name": "巨像的勇气"
+        }
+      ],
+      "avoid_early_complete": [],
+      "items_by_role": {
+        "ad": [
+          {
+            "item_id": "6695",
+            "name": "巨蛇之牙",
+            "price": 2500,
+            "stage": "complete",
+            "win": 0.4608,
+            "games": 2258129,
+            "heroes_5pct": 24,
+            "note": "2500g 破盾神装，物理位高收益"
+          }
+        ],
+        "ap": [
+          {
+            "item_id": "4645",
+            "name": "影焰",
+            "price": 3200,
+            "stage": "complete",
+            "win": 0.4904,
+            "games": 19299907,
+            "heroes_5pct": 89,
+            "note": "AP 缺直接破盾装，优先影焰补斩杀爆发"
+          },
+          {
+            "item_id": "3135",
+            "name": "虚空之杖",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.489,
+            "games": 7020681,
+            "heroes_5pct": 67,
+            "note": "法穿硬灌护盾"
+          }
+        ]
+      }
+    },
+    "anti_hp_tank": {
+      "label": "克制高血量/心之钢前排",
+      "priority": 90,
+      "prefer_component_first": false,
+      "advice": "敌方前排堆高血量/双抗（心之钢/歌利亚），优先百分比血量伤与百分比穿透",
+      "trigger_enemies": [
+        "36",
+        "516",
+        "223",
+        "875",
+        "54",
+        "78",
+        "14",
+        "31",
+        "32",
+        "57"
+      ],
+      "trigger_items": [
+        "3084",
+        "3083",
+        "2502",
+        "6665",
+        "3065"
+      ],
+      "trigger_augments": [
+        {
+          "id": "1041",
+          "name": "歌利亚巨人"
+        },
+        {
+          "id": "1152",
+          "name": "钢化你心"
+        },
+        {
+          "id": "1018",
+          "name": "巨像的勇气"
+        }
+      ],
+      "avoid_early_complete": [],
+      "items_by_role": {
+        "ap": [
+          {
+            "item_id": "6653",
+            "name": "兰德里的折磨",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.5044,
+            "games": 11789966,
+            "heroes_5pct": 61,
+            "note": "百分比最大生命值灼烧"
+          },
+          {
+            "item_id": "3135",
+            "name": "虚空之杖",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.489,
+            "games": 7020681,
+            "heroes_5pct": 67,
+            "note": "百分比法穿打双抗前排"
+          }
+        ],
+        "ad": [
+          {
+            "item_id": "3036",
+            "name": "多米尼克领主的致意",
+            "price": 3300,
+            "stage": "complete",
+            "win": 0.5088,
+            "games": 11227769,
+            "heroes_5pct": 62,
+            "note": "百分比护甲穿透"
+          },
+          {
+            "item_id": "3153",
+            "name": "破败王者之刃",
+            "price": 3200,
+            "stage": "complete",
+            "win": 0.4975,
+            "games": 8856743,
+            "heroes_5pct": 45,
+            "note": "百分比当前生命值普攻特效"
+          }
+        ],
+        "fighter": [
+          {
+            "item_id": "3071",
+            "name": "黑色切割者",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.4827,
+            "games": 929137,
+            "heroes_5pct": 16,
+            "note": "团队削甲 + 血量拉扯"
+          },
+          {
+            "item_id": "3153",
+            "name": "破败王者之刃",
+            "price": 3200,
+            "stage": "complete",
+            "win": 0.4975,
+            "games": 8856743,
+            "heroes_5pct": 45,
+            "note": "打高血量前排"
+          }
+        ]
+      }
+    },
+    "anti_crit_as": {
+      "label": "克制暴击/攻速/法爆核心",
+      "priority": 85,
+      "prefer_component_first": false,
+      "advice": "敌方暴击/攻速/法爆核心起飞，前排优先冰霜之心（2500g）或兰顿之兆（减暴击伤）",
+      "trigger_enemies": [],
+      "trigger_items": [
+        "3031",
+        "6676",
+        "3032",
+        "3124",
+        "3153"
+      ],
+      "trigger_augments": [
+        {
+          "id": "1048",
+          "name": "珠光护手"
+        },
+        {
+          "id": "1225",
+          "name": "双刀流"
+        },
+        {
+          "id": "1092",
+          "name": "易损"
+        }
+      ],
+      "avoid_early_complete": [],
+      "items_by_role": {
+        "tank": [
+          {
+            "item_id": "3110",
+            "name": "冰霜之心",
+            "price": 2500,
+            "stage": "complete",
+            "win": 0.5095,
+            "games": 904218,
+            "heroes_5pct": 16,
+            "note": "2500g 极高性价比克攻速/双刀流"
+          },
+          {
+            "item_id": "3143",
+            "name": "兰顿之兆",
+            "price": 2700,
+            "stage": "complete",
+            "win": 0.4764,
+            "games": 3276560,
+            "heroes_5pct": 50,
+            "note": "直接减暴击伤害，克无尽/珠光护手"
+          }
+        ],
+        "fighter": [
+          {
+            "item_id": "6333",
+            "name": "死亡之舞",
+            "price": 3300,
+            "stage": "complete",
+            "win": 0.5301,
+            "games": 9413105,
+            "heroes_5pct": 54,
+            "note": "全模式高胜率物理承伤核心"
+          },
+          {
+            "item_id": "3143",
+            "name": "兰顿之兆",
+            "price": 2700,
+            "stage": "complete",
+            "win": 0.4764,
+            "games": 3276560,
+            "heroes_5pct": 50,
+            "note": "克高暴击爆发"
+          }
+        ]
+      }
+    },
+    "anti_ap_burst_poke": {
+      "label": "克制高发育 AP 爆发/长手消耗",
+      "priority": 80,
+      "prefer_component_first": false,
+      "advice": "敌方法核发育领先或长手 Poke 重，坦克出败魔/自然之力、战士出饮魔刀、法师出女妖",
+      "trigger_enemies": [],
+      "trigger_items": [
+        "4645",
+        "3089",
+        "2503",
+        "6655",
+        "6653"
+      ],
+      "trigger_augments": [
+        {
+          "id": "1045",
+          "name": "炼狱导管"
+        },
+        {
+          "id": "1068",
+          "name": "循环往复"
+        },
+        {
+          "id": "1388",
+          "name": "无限循环往复"
+        },
+        {
+          "id": "1030",
+          "name": "尤里卡"
+        }
+      ],
+      "avoid_early_complete": [],
+      "items_by_role": {
+        "tank": [
+          {
+            "item_id": "2504",
+            "name": "败魔",
+            "price": 2900,
+            "stage": "complete",
+            "win": 0.4896,
+            "games": 2298278,
+            "heroes_5pct": 28,
+            "note": "法术护盾极克长手 Poke"
+          },
+          {
+            "item_id": "4401",
+            "name": "自然之力",
+            "price": 2800,
+            "stage": "complete",
+            "win": 0.4994,
+            "games": 903811,
+            "heroes_5pct": 9,
+            "note": "克高频持续灼烧/面具火炬"
+          }
+        ],
+        "ad": [
+          {
+            "item_id": "3156",
+            "name": "玛莫提乌斯之噬",
+            "price": 3100,
+            "stage": "complete",
+            "win": 0.5127,
+            "games": 668744,
+            "heroes_5pct": 6,
+            "note": "AD/战士高胜率防法爆保命装"
+          },
+          {
+            "item_id": "3814",
+            "name": "夜之锋刃",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.4934,
+            "games": 1108596,
+            "heroes_5pct": 11,
+            "note": "法术护盾防先手"
+          }
+        ],
+        "ap": [
+          {
+            "item_id": "3102",
+            "name": "女妖面纱",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.4987,
+            "games": 694461,
+            "heroes_5pct": 6,
+            "note": "法术护盾防开团秒杀"
+          }
+        ]
+      }
+    },
+    "anti_ad_burst_cc": {
+      "label": "克制物理刺客爆发/强开",
+      "priority": 80,
+      "prefer_component_first": false,
+      "advice": "敌方物理爆发核心发育领先，优先补护甲/保命装防进场秒杀",
+      "trigger_enemies": [],
+      "trigger_items": [
+        "126697",
+        "6676",
+        "6696",
+        "3142",
+        "3074"
+      ],
+      "trigger_augments": [
+        {
+          "id": "1058",
+          "name": "秘术冲拳"
+        }
+      ],
+      "avoid_early_complete": [],
+      "items_by_role": {
+        "ap": [
+          {
+            "item_id": "3157",
+            "name": "中娅沙漏",
+            "price": 3250,
+            "stage": "complete",
+            "win": 0.4759,
+            "games": 4496450,
+            "heroes_5pct": 53,
+            "note": "金身规避刺客爆发进场"
+          }
+        ],
+        "fighter": [
+          {
+            "item_id": "6333",
+            "name": "死亡之舞",
+            "price": 3300,
+            "stage": "complete",
+            "win": 0.5301,
+            "games": 9413105,
+            "heroes_5pct": 54,
+            "note": "物理减伤延迟结算，战士必选保命"
+          },
+          {
+            "item_id": "3053",
+            "name": "斯特拉克的挑战护手",
+            "price": 3200,
+            "stage": "complete",
+            "win": 0.4993,
+            "games": 860616,
+            "heroes_5pct": 14,
+            "note": "高额护盾+韧性防集火"
+          }
+        ],
+        "ad": [
+          {
+            "item_id": "3814",
+            "name": "夜之锋刃",
+            "price": 3000,
+            "stage": "complete",
+            "win": 0.4934,
+            "games": 1108596,
+            "heroes_5pct": 11,
+            "note": "护盾防突进控制"
+          },
+          {
+            "item_id": "3026",
+            "name": "守护天使",
+            "price": 3200,
+            "stage": "complete",
+            "win": null,
+            "games": 0,
+            "heroes_5pct": 0,
+            "note": "复活甲兜底"
+          },
+          {
+            "item_id": "3139",
+            "name": "水银弯刀",
+            "price": 3200,
+            "stage": "complete",
+            "win": 0.5091,
+            "games": 280126,
+            "heroes_5pct": 0,
+            "note": "解控水银防强开点控"
+          }
+        ],
+        "tank": [
+          {
+            "item_id": "2502",
+            "name": "无终恨意",
+            "price": 2800,
+            "stage": "complete",
+            "win": 0.5088,
+            "games": 6424470,
+            "heroes_5pct": 50,
+            "note": "2800g 团战持续回血+护甲"
+          },
+          {
+            "item_id": "3075",
+            "name": "荆棘之甲",
+            "price": 2450,
+            "stage": "complete",
+            "win": 0.4785,
+            "games": 4806283,
+            "heroes_5pct": 47,
+            "note": "反伤+重伤限制物理突进"
+          }
+        ]
+      }
+    }
+  },
+  "augment_synergies": {
+    "crit_spell": {
+      "label": "法爆/技能暴击流",
+      "augments": [
+        {
+          "id": "1048",
+          "name": "珠光护手"
+        },
+        {
+          "id": "1092",
+          "name": "易损"
+        }
+      ],
+      "boost_items": [
+        {
+          "item_id": "4645",
+          "name": "影焰",
+          "price": 3200,
+          "win": 0.4904
+        },
+        {
+          "item_id": "3089",
+          "name": "灭世者的死亡之帽",
+          "price": 3500,
+          "win": 0.503
+        },
+        {
+          "item_id": "3031",
+          "name": "无尽之刃",
+          "price": 3500,
+          "win": 0.5035
+        },
+        {
+          "item_id": "6676",
+          "name": "收集者",
+          "price": 3000,
+          "win": 0.4878
+        },
+        {
+          "item_id": "123430",
+          "name": "毁坏仪式",
+          "price": 3000,
+          "win": 0.5848
+        }
+      ],
+      "note": "拿到珠光护手/易损后优先高爆发与暴击加成装"
+    },
+    "burn_haste": {
+      "label": "高频技能/灼烧流",
+      "augments": [
+        {
+          "id": "1045",
+          "name": "炼狱导管"
+        },
+        {
+          "id": "1068",
+          "name": "循环往复"
+        },
+        {
+          "id": "1388",
+          "name": "无限循环往复"
+        },
+        {
+          "id": "1030",
+          "name": "尤里卡"
+        },
+        {
+          "id": "1058",
+          "name": "秘术冲拳"
+        }
+      ],
+      "boost_items": [
+        {
+          "item_id": "2503",
+          "name": "黯炎火炬",
+          "price": 2800,
+          "win": 0.5129
+        },
+        {
+          "item_id": "6653",
+          "name": "兰德里的折磨",
+          "price": 3000,
+          "win": 0.5044
+        },
+        {
+          "item_id": "4629",
+          "name": "星界驱驰",
+          "price": 3000,
+          "win": 0.4878
+        },
+        {
+          "item_id": "3161",
+          "name": "朔极之矛",
+          "price": 3100,
+          "win": 0.5012
+        },
+        {
+          "item_id": "2517",
+          "name": "无穷饥渴",
+          "price": 3100,
+          "win": 0.5358
+        }
+      ],
+      "note": "高频释放技能优先灼烧与技能急速装备"
+    },
+    "hp_stack": {
+      "label": "血量成长/巨坦流",
+      "augments": [
+        {
+          "id": "1041",
+          "name": "歌利亚巨人"
+        },
+        {
+          "id": "1152",
+          "name": "钢化你心"
+        },
+        {
+          "id": "1018",
+          "name": "巨像的勇气"
+        }
+      ],
+      "boost_items": [
+        {
+          "item_id": "3084",
+          "name": "心之钢",
+          "price": 3000,
+          "win": 0.4989
+        },
+        {
+          "item_id": "3083",
+          "name": "狂徒铠甲",
+          "price": 3100,
+          "win": 0.5134
+        },
+        {
+          "item_id": "2502",
+          "name": "无终恨意",
+          "price": 2800,
+          "win": 0.5088
+        },
+        {
+          "item_id": "4633",
+          "name": "裂隙制造者",
+          "price": 3100,
+          "win": 0.5117
+        },
+        {
+          "item_id": "3748",
+          "name": "巨型九头蛇",
+          "price": 3300,
+          "win": 0.4981
+        },
+        {
+          "item_id": "2501",
+          "name": "霸王血铠",
+          "price": 3300,
+          "win": 0.5208
+        }
+      ],
+      "note": "血量成长海克斯优先心之钢/狂徒/血量转化伤害装"
+    },
+    "shield_heal": {
+      "label": "护盾/治疗强化流",
+      "augments": [
+        {
+          "id": "1037",
+          "name": "急救用具"
+        }
+      ],
+      "boost_items": [
+        {
+          "item_id": "6617",
+          "name": "月石再生器",
+          "price": 2200,
+          "win": 0.533
+        },
+        {
+          "item_id": "3107",
+          "name": "救赎",
+          "price": 2300,
+          "win": 0.5127
+        },
+        {
+          "item_id": "3065",
+          "name": "振奋盔甲",
+          "price": 2700,
+          "win": 0.5012
+        },
+        {
+          "item_id": "6616",
+          "name": "流水法杖",
+          "price": 2250,
+          "win": 0.5621
+        },
+        {
+          "item_id": "3504",
+          "name": "炽热香炉",
+          "price": 2200,
+          "win": 0.5382
+        }
+      ],
+      "note": "急救用具优先护盾治疗加成与救赎/月石"
+    },
+    "onhit_as": {
+      "label": "攻速/特效双刀流",
+      "augments": [
+        {
+          "id": "1225",
+          "name": "双刀流"
+        }
+      ],
+      "boost_items": [
+        {
+          "item_id": "3153",
+          "name": "破败王者之刃",
+          "price": 3200,
+          "win": 0.4975
+        },
+        {
+          "item_id": "3124",
+          "name": "鬼索的狂暴之刃",
+          "price": 3000,
+          "win": 0.5093
+        },
+        {
+          "item_id": "3091",
+          "name": "智慧末刃",
+          "price": 2800,
+          "win": 0.5097
+        },
+        {
+          "item_id": "3032",
+          "name": "育恩塔尔荒野箭",
+          "price": 3000,
+          "win": 0.5098
+        },
+        {
+          "item_id": "6672",
+          "name": "海妖杀手",
+          "price": 3000,
+          "win": 0.5003
+        }
+      ],
+      "note": "双刀流优先特效与高攻速核心"
+    }
+  },
+  "trap_items": [
+    {
+      "item_id": "6609",
+      "name": "炼金朋克链锯剑",
+      "price": 3000,
+      "win": 0.4046,
+      "games": 223572
+    },
+    {
+      "item_id": "3165",
+      "name": "莫雷洛秘典",
+      "price": 2850,
+      "win": 0.4431,
+      "games": 2595095
+    }
+  ]
+}

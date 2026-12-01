@@ -16,10 +16,18 @@ from typing import Any
 SOURCE_PRIORITY: dict[str, int] = {
     "manual": 100,
     "loading_ocr": 70,
+    "shop_inventory": 50,
     "scoreboard_ocr": 40,
     "hud_inventory": 40,
     "shop_ocr": 40,
     "unknown": 0,
+}
+
+# 女神泪系自动进化成装映射（关店期间在地图上自动满层进化时允许旧 ID 替换为新 ID）
+_TEAR_EVOLUTION_PAIRS: dict[str, str] = {
+    "3004": "3042",  # 魔宗 → 魔切
+    "3003": "3040",  # 大天使之杖 → 炽天使之拥
+    "3119": "3121",  # 凛冬之临 → 末日寒冬
 }
 
 
@@ -192,6 +200,8 @@ class InventoryTracker:
         occluded_slots: list[int] | None = None,
         source: str = "hud_inventory",
         low_quality: bool = False,
+        shop_open: bool | None = None,
+        locked_item_ids: set[str] | frozenset[str] | None = None,
         now: float | None = None,
     ) -> dict:
         effective_slots: dict[int, str] = {}
@@ -219,6 +229,22 @@ class InventoryTracker:
                         clean.append(prev_iid)
 
         cur_confirmed: list[str] = list(self._debouncer.confirmed or ())
+        # 关店期间大件成装只进不出：英雄阵亡灰屏/复活淡入/主动装冷却或 HUD 遮挡期间无法售出成装，
+        # 仅在商店打开后（shop_open=True）才允许撤销或替换已确认的成装（女神泪满层自动进化除外）。
+        if shop_open is False and locked_item_ids and cur_confirmed:
+            prev_slot_by_iid = {iid: idx for idx, iid in self._slot_confirmed.items()}
+            for prev_iid in cur_confirmed:
+                if prev_iid in seen or prev_iid not in locked_item_ids:
+                    continue
+                evolved = _TEAR_EVOLUTION_PAIRS.get(prev_iid)
+                if evolved and evolved in seen:
+                    continue
+                seen.add(prev_iid)
+                clean.append(prev_iid)
+                prev_slot = prev_slot_by_iid.get(prev_iid)
+                if prev_slot is not None and prev_slot not in effective_slots:
+                    effective_slots[prev_slot] = prev_iid
+
         # 首次干净识别或严格新增装备（购买新件）立即晋升；删减/替换需连续帧防抖；清空需更长确认窗
         is_pure_addition = bool(clean) and set(cur_confirmed).issubset(set(clean))
         req = self.empty_confirm_frames if (not clean and cur_confirmed) else self._debouncer.confirm_frames

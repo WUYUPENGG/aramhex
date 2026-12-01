@@ -127,6 +127,7 @@ class ShopLayout:
     popular_boxes: tuple[tuple[float, float, float, float], ...] = ()
     category_boxes: tuple[tuple[float, float, float, float], ...] = ()
     all_items_tab_box: tuple[float, float, float, float] | None = None
+    shop_inventory_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 def default_layout() -> ShopLayout:
@@ -152,6 +153,17 @@ def default_layout() -> ShopLayout:
     rec_cards = tuple(_r(xc - 40.0, 348.0 - 40.0, xc + 40.0, 348.0 + 40.0) for xc in (526.0, 725.0, 924.0))
     # 「推荐」页底部「常规配装」9 格横排（实机 4K 校准：40×40，x=454..986 步长 66.5px，y=712.5）
     pop_row = tuple(_r(454.0 + k * 66.5 - 20.0, 712.5 - 20.0, 454.0 + k * 66.5 + 20.0, 712.5 + 20.0) for k in range(9))
+    # 商店左下侧常驻 6 格「已拥有」装备栏（2×3，4 张 4K 实机 17/17 @ 0.91–0.988 精校；无死亡灰化/冷却遮罩/HUD 缩放干扰）
+    shop_inv = tuple(
+        _r(
+            SHOP_REF_X - 162.5 + col * 37.0,
+            SHOP_REF_Y + 648.0 + row * 37.5,
+            SHOP_REF_X - 162.5 + col * 37.0 + 31.0,
+            SHOP_REF_Y + 648.0 + row * 37.5 + 31.0,
+        )
+        for row in range(2)
+        for col in range(3)
+    )
     # 底部 HUD 6 格已购装备栏（2×3，按多张 4K 实机 6/6 @ 0.91–0.96 精校，列步长 49px）
     inv_xs = (1130.5, 1179.5, 1228.5)
     inv_ys = (947.5, 994.5)
@@ -169,6 +181,7 @@ def default_layout() -> ShopLayout:
         popular_boxes=pop_row,
         category_boxes=cat_boxes,
         all_items_tab_box=all_items_tab,
+        shop_inventory_boxes=shop_inv,
     )
 
 
@@ -195,6 +208,7 @@ def shift_layout(layout: ShopLayout, dx_ref: float, dy_ref: float) -> ShopLayout
         popular_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.popular_boxes),
         category_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.category_boxes),
         all_items_tab_box=_shift_box(layout.all_items_tab_box, dx_rel, dy_rel) if layout.all_items_tab_box is not None else None,
+        shop_inventory_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.shop_inventory_boxes),
     )
 
 
@@ -959,6 +973,122 @@ def read_inventory(
     }
 
 
+def read_shop_inventory(
+    img,
+    bank: ItemIconBank,
+    *,
+    layout: ShopLayout = DEFAULT_LAYOUT,
+    memo=None,
+) -> dict:
+    """识别商店左下侧常驻 6 格「已拥有」装备栏（独立于底部 HUD 缩放，无死亡灰化/冷却遮罩/快捷键数字干扰）。"""
+    t0 = time.perf_counter()
+    boxes = layout.shop_inventory_boxes
+    if img is None or getattr(img, "size", 0) == 0 or not len(bank) or not boxes:
+        return {
+            "items": [],
+            "scores": [],
+            "missing_slots": list(range(len(boxes) or 6)),
+            "slot_items": {},
+            "slot_scores": {},
+            "occluded_slots": [],
+            "confidence": 0.0,
+            "timing_ms": 0.0,
+        }
+    crops = [_crop(img, rel, anchor="center") for rel in boxes]
+    if memo is not None:
+        matches = [
+            memo(("shop_left_inv", idx), c, lambda x: bank.classify(x, overlay_fallback=True), lambda m: m.sure)
+            for idx, c in enumerate(crops)
+        ]
+    else:
+        matches = [bank.classify(c, overlay_fallback=True) for c in crops]
+    owned: list[str] = []
+    scores: list[float] = []
+    missing_slots: list[int] = []
+    slot_items: dict[int, str] = {}
+    slot_scores: dict[int, float] = {}
+    occluded_slots: list[int] = []
+    seen_owned: set[str] = set()
+    for idx, (c, m) in enumerate(zip(crops, matches)):
+        if m.sure and m.item_id is not None:
+            sid = str(m.item_id)
+            sc = round(float(m.score), 3)
+            slot_items[idx] = sid
+            slot_scores[idx] = sc
+            if sid not in seen_owned:
+                seen_owned.add(sid)
+                owned.append(sid)
+                scores.append(sc)
+        else:
+            missing_slots.append(idx)
+            if not _flat(c):
+                occluded_slots.append(idx)
+    conf = round(sum(scores) / len(scores), 3) if scores else 0.0
+    return {
+        "items": owned,
+        "scores": scores,
+        "missing_slots": missing_slots,
+        "slot_items": slot_items,
+        "slot_scores": slot_scores,
+        "occluded_slots": occluded_slots,
+        "confidence": conf,
+        "timing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def _fuse_open_shop_inventory(hud_inv: dict, shop_inv: dict) -> dict:
+    """开店时融合「商店左下干净装备栏」与「底部 HUD 装备栏」：商店栏无冷却/死亡灰化优先采信，底部栏作补位兜底。"""
+    shop_slots: dict[int, str] = dict(shop_inv.get("slot_items") or {})
+    shop_scores: dict[int, float] = dict(shop_inv.get("slot_scores") or {})
+    hud_slots: dict[int, str] = dict(hud_inv.get("slot_items") or {})
+    hud_occ = set(hud_inv.get("occluded_slots") or ())
+    shop_occ = set(shop_inv.get("occluded_slots") or ())
+    shop_has_panel = bool(shop_slots)
+
+    merged_slots: dict[int, str] = {}
+    merged_items: list[str] = []
+    merged_scores: list[float] = []
+    missing_slots: list[int] = []
+    occluded_slots: list[int] = []
+    seen: set[str] = set()
+
+    for idx in range(6):
+        if idx in shop_slots:
+            iid = shop_slots[idx]
+            sc = float(shop_scores.get(idx, 0.95))
+            merged_slots[idx] = iid
+            if iid not in seen:
+                seen.add(iid)
+                merged_items.append(iid)
+                merged_scores.append(round(sc, 3))
+        elif idx in hud_slots:
+            iid = hud_slots[idx]
+            merged_slots[idx] = iid
+            if iid not in seen:
+                seen.add(iid)
+                merged_items.append(iid)
+                merged_scores.append(round(float(hud_inv.get("confidence") or 0.85), 3))
+        else:
+            missing_slots.append(idx)
+            # 若商店左侧装备栏已确认存在且该格纯黑为空（不在 shop_occ 中），说明开店状态下该格确实为空/已售出；
+            # 仅当商店栏该格非空遮挡，或商店栏不可用而底部 HUD 遮挡时才计入 occluded_slots。
+            if (idx in shop_occ) or (not shop_has_panel and idx in hud_occ):
+                occluded_slots.append(idx)
+
+    conf = round(sum(merged_scores) / len(merged_scores), 3) if merged_scores else 0.0
+    return {
+        "items": merged_items,
+        "scores": merged_scores,
+        "missing_slots": missing_slots,
+        "slot_items": merged_slots,
+        "occluded_slots": occluded_slots,
+        "confidence": conf,
+        "source": "shop_inventory" if shop_has_panel else "hud_inventory",
+        "hud_scale": hud_inv.get("hud_scale", 1.0),
+        "timing_ms": round(float(hud_inv.get("timing_ms") or 0.0) + float(shop_inv.get("timing_ms") or 0.0), 2),
+    }
+
+
 def read_shop(
     img,
     bank: ItemIconBank,
@@ -1091,7 +1221,7 @@ def read_shop(
 
     quality = "degraded" if raw_degraded else "ok"
 
-    inv = read_inventory(
+    hud_inv = read_inventory(
         img,
         bank,
         layout=eff_layout,
@@ -1099,6 +1229,8 @@ def read_shop(
         view_cache=view_cache,
         hud_scale=hud_scale,
     )
+    shop_inv = read_shop_inventory(img, bank, layout=eff_layout, memo=memo)
+    inv = _fuse_open_shop_inventory(hud_inv, shop_inv)
     owned = inv["items"]
     active_hud_scale = inv["hud_scale"]
 
@@ -1128,6 +1260,7 @@ def read_shop(
             "slot_items": inv.get("slot_items") or {},
             "occluded_slots": inv.get("occluded_slots") or [],
             "confidence": inv["confidence"],
+            "source": inv.get("source") or "hud_inventory",
         },
         "shop_tab": shop_tab,
         "active_category": active_cat,
