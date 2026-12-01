@@ -506,3 +506,33 @@ def test_loading_skin_name_parser_and_red_blue_side_detection(tmp_path):
     assert [s["hero_id"] for s in res["enemies"]] == top_ids
     assert [s["hero_id"] for s in res["allies"]] == bot_ids
     eng.stop()
+
+
+def test_inventory_tracker_protects_occluded_cooldown_slot_and_drops_truly_empty():
+    """主动装备进入冷却/死亡灰化（槽位非空但未识别）时绝不能把已确认成装删掉回退到 #1；真正卖掉变空格后才移除。"""
+    from lolhex.vision.protocol import InventoryTracker
+
+    tr = InventoryTracker(confirm_frames=2)
+    # 1) 确认已出：守护者之刃(3177)、死亡之舞(6333)、贪欲九头蛇(3074)
+    s1 = tr.observe(
+        ["3177", "6333", "3074"],
+        slot_items={0: "3177", 1: "6333", 2: "3074"},
+        occluded_slots=[],
+    )
+    assert s1["confirmed"] == ["3177", "6333", "3074"]
+
+    # 2) 连续 5 帧槽位 2（贪欲九头蛇）进入主动冷却倒计时：slot_items 缺 2，但 2 在 occluded_slots（非空格）
+    for _ in range(5):
+        s_cd = tr.observe(
+            ["3177", "6333"],
+            slot_items={0: "3177", 1: "6333"},
+            occluded_slots=[2],
+        )
+        assert "3074" in s_cd["confirmed"]
+
+    # 3) 玩家真正卖掉槽位 2（变空格，不再位于 occluded_slots）：连续 2 帧确认后才移除
+    s_sell1 = tr.observe(["3177", "6333"], slot_items={0: "3177", 1: "6333"}, occluded_slots=[])
+    assert "3074" in s_sell1["confirmed"]
+    s_sell2 = tr.observe(["3177", "6333"], slot_items={0: "3177", 1: "6333"}, occluded_slots=[])
+    assert "3074" not in s_sell2["confirmed"]
+    assert s_sell2["confirmed"] == ["3177", "6333"]

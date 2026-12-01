@@ -152,9 +152,9 @@ def default_layout() -> ShopLayout:
     rec_cards = tuple(_r(xc - 40.0, 348.0 - 40.0, xc + 40.0, 348.0 + 40.0) for xc in (526.0, 725.0, 924.0))
     # 「推荐」页底部「常规配装」9 格横排（实机 4K 校准：40×40，x=454..986 步长 66.5px，y=712.5）
     pop_row = tuple(_r(454.0 + k * 66.5 - 20.0, 712.5 - 20.0, 454.0 + k * 66.5 + 20.0, 712.5 + 20.0) for k in range(9))
-    # 底部 HUD 6 格已购装备栏（2×3，4K 实机 6/6 @ 0.93–0.97 校准）
-    inv_xs = (1131.5, 1180.5, 1230.5)
-    inv_ys = (948.5, 993.5)
+    # 底部 HUD 6 格已购装备栏（2×3，按多张 4K 实机 6/6 @ 0.91–0.96 精校，列步长 49px）
+    inv_xs = (1130.5, 1179.5, 1228.5)
+    inv_ys = (947.5, 994.5)
     inv = tuple(
         _r(x, y, x + 40.0, y + 40.0)
         for y in inv_ys
@@ -389,7 +389,7 @@ class ItemIconBank:
             feats.append(f)
         if feats:
             sims = np.stack(feats) @ self.mat.T  # (K, N_items)
-            refine_floor = 0.42 if overlay_fallback else 0.52
+            refine_floor = 0.35 if overlay_fallback else 0.38
             for row_i, idx in enumerate(valid_idx):
                 row = sims[row_i]
                 if len(row) >= 2:
@@ -809,31 +809,38 @@ def _match_inventory_detail(
     *,
     frame_size: tuple[int, int] | None = None,
     crop_origin: tuple[int, int] = (0, 0),
-) -> tuple[list[str], list[float], list[int]]:
+) -> tuple[list[str], list[float], list[int], dict[int, str], list[int]]:
     inv_crops = [
         _crop_inventory_box(img, rel, hud_scale, frame_size=frame_size, crop_origin=crop_origin)
         for rel in inventory_boxes
     ]
-    inv_matches = (
-        [
+    # 底部装备栏只有 6 格：对每个非空格子直接跑 9 位移精检 + 角标容错（总耗时 <0.6ms），避免微偏或暗化跳过精检
+    if memo is not None:
+        inv_matches = [
             memo(("shop_inv", round(hud_scale, 2), idx), c, lambda x: bank.classify(x, overlay_fallback=True), lambda m: m.sure)
             for idx, c in enumerate(inv_crops)
         ]
-        if memo is not None else bank.classify_batch(inv_crops, overlay_fallback=True)
-    )
+    else:
+        inv_matches = [bank.classify(c, overlay_fallback=True) for c in inv_crops]
     owned: list[str] = []
     scores: list[float] = []
     missing_slots: list[int] = []
+    slot_items: dict[int, str] = {}
+    occluded_slots: list[int] = []
     seen_owned: set[str] = set()
-    for idx, m in enumerate(inv_matches):
-        if m.sure:
+    for idx, (c, m) in enumerate(zip(inv_crops, inv_matches)):
+        if m.sure and m.item_id is not None:
+            slot_items[idx] = str(m.item_id)
             if m.item_id not in seen_owned:
                 seen_owned.add(m.item_id)
                 owned.append(m.item_id)
                 scores.append(round(float(m.score), 3))
         else:
             missing_slots.append(idx)
-    return owned, scores, missing_slots
+            # 格子非空（有纹理，说明装着主动冷却/死亡变暗/数字遮罩的装备）但本帧未识别
+            if not _flat(c):
+                occluded_slots.append(idx)
+    return owned, scores, missing_slots, slot_items, occluded_slots
 
 
 def _match_inventory_at_scale(
@@ -843,7 +850,7 @@ def _match_inventory_at_scale(
     hud_scale: float,
     memo=None,
 ) -> list[str]:
-    owned, _scores, _missing = _match_inventory_detail(img, bank, inventory_boxes, hud_scale, memo=memo)
+    owned, _scores, _missing, _slots, _occluded = _match_inventory_detail(img, bank, inventory_boxes, hud_scale, memo=memo)
     return owned
 
 
@@ -865,6 +872,8 @@ def read_inventory(
             "items": [],
             "scores": [],
             "missing_slots": list(range(len(layout.inventory_boxes) or 6)),
+            "slot_items": {},
+            "occluded_slots": [],
             "confidence": 0.0,
             "hud_scale": round(float(hud_scale or 1.0), 2),
             "timing_ms": 0.0,
@@ -876,7 +885,7 @@ def read_inventory(
     if view_cache is not None and hud_scale is None:
         inv_fp, owned, inv_meta = view_cache.lookup_owned(img, layout, frame_size=frame_size, crop_origin=crop_origin)
     if owned is None:
-        owned, scores, missing_slots = _match_inventory_detail(
+        owned, scores, missing_slots, slot_items, occluded_slots = _match_inventory_detail(
             img,
             bank,
             layout.inventory_boxes,
@@ -885,7 +894,7 @@ def read_inventory(
             frame_size=frame_size,
             crop_origin=crop_origin,
         )
-        # 多档 HUD 缩放自校准：若默认 1.0 未扫到已购装备且本局尚未锁定缩放档位，单批补探 0.85/0.70/0.55
+        # 多档 HUD 缩放自校准：若默认 1.0 未扫到已购装备且本局尚未锁定缩放档位，单批补探其余档位
         if (
             not owned
             and hud_scale is None
@@ -895,7 +904,7 @@ def read_inventory(
             for cand in HUD_SCALE_CANDIDATES:
                 if abs(cand - active_hud_scale) < 0.02:
                     continue
-                alt, alt_scores, alt_missing = _match_inventory_detail(
+                alt, alt_scores, alt_missing, alt_slots, alt_occluded = _match_inventory_detail(
                     img,
                     bank,
                     layout.inventory_boxes,
@@ -905,7 +914,13 @@ def read_inventory(
                     crop_origin=crop_origin,
                 )
                 if alt:
-                    owned, scores, missing_slots = alt, alt_scores, alt_missing
+                    owned, scores, missing_slots, slot_items, occluded_slots = (
+                        alt,
+                        alt_scores,
+                        alt_missing,
+                        alt_slots,
+                        alt_occluded,
+                    )
                     active_hud_scale = cand
                     if view_cache is not None:
                         view_cache.hud_scale = cand
@@ -916,18 +931,28 @@ def read_inventory(
         elif owned and view_cache is not None and not view_cache.hud_scale_locked:
             view_cache.hud_scale_locked = True
         conf = round(sum(scores) / len(scores), 3) if scores else 0.0
-        inv_meta = {"scores": scores, "missing_slots": missing_slots, "confidence": conf}
+        inv_meta = {
+            "scores": scores,
+            "missing_slots": missing_slots,
+            "slot_items": slot_items,
+            "occluded_slots": occluded_slots,
+            "confidence": conf,
+        }
         if view_cache is not None and hud_scale is None:
             view_cache.store_owned(img, inv_fp, owned, inv_meta, frame_size=frame_size)
     else:
         scores = list((inv_meta or {}).get("scores") or ())
         missing_slots = list((inv_meta or {}).get("missing_slots") or list(range(len(owned), len(layout.inventory_boxes))))
+        slot_items = dict((inv_meta or {}).get("slot_items") or {})
+        occluded_slots = list((inv_meta or {}).get("occluded_slots") or ())
         conf = float((inv_meta or {}).get("confidence") or (1.0 if owned else 0.0))
 
     return {
         "items": owned,
         "scores": scores,
         "missing_slots": missing_slots,
+        "slot_items": slot_items,
+        "occluded_slots": occluded_slots,
         "confidence": conf,
         "hud_scale": round(active_hud_scale, 2),
         "timing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -1100,6 +1125,8 @@ def read_shop(
         "inventory_meta": {
             "scores": inv["scores"],
             "missing_slots": inv["missing_slots"],
+            "slot_items": inv.get("slot_items") or {},
+            "occluded_slots": inv.get("occluded_slots") or [],
             "confidence": inv["confidence"],
         },
         "shop_tab": shop_tab,

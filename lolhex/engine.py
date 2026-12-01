@@ -702,6 +702,8 @@ class Engine:
             inv["items"],
             scores=inv["scores"],
             missing_slots=inv["missing_slots"],
+            slot_items=inv.get("slot_items"),
+            occluded_slots=inv.get("occluded_slots"),
             source="hud_inventory",
             low_quality=low_quality,
         )
@@ -740,6 +742,8 @@ class Engine:
             raw.get("owned_items") or [],
             scores=inv_meta.get("scores"),
             missing_slots=inv_meta.get("missing_slots"),
+            slot_items=inv_meta.get("slot_items"),
+            occluded_slots=inv_meta.get("occluded_slots"),
             source="hud_inventory",
             low_quality=(quality == "degraded"),
         )

@@ -163,12 +163,13 @@ def empty_inventory_state() -> dict:
 
 
 class InventoryTracker:
-    """底部 6 格装备栏独立追踪器：商店关闭或低质量帧绝不清空已确认已购进度。"""
+    """底部 6 格装备栏独立追踪器：商店关闭、低质量帧或主动装冷却/变暗遮挡绝不清空已确认已购进度。"""
 
     def __init__(self, confirm_frames: int = 2, empty_confirm_frames: int = 3):
         self._debouncer = FrameDebouncer(initial=[], confirm_frames=confirm_frames)
         self.empty_confirm_frames = max(2, int(empty_confirm_frames))
         self._missing_slots: list[int] = [0, 1, 2, 3, 4, 5]
+        self._slot_confirmed: dict[int, str] = {}
         self._confidence: float = 0.0
         self._updated_at: float = 0.0
         self._source: str = "hud_inventory"
@@ -176,6 +177,7 @@ class InventoryTracker:
     def reset(self) -> None:
         self._debouncer.reset(initial=[])
         self._missing_slots = [0, 1, 2, 3, 4, 5]
+        self._slot_confirmed = {}
         self._confidence = 0.0
         self._updated_at = 0.0
         self._source = "hud_inventory"
@@ -186,10 +188,18 @@ class InventoryTracker:
         *,
         scores: list[float] | None = None,
         missing_slots: list[int] | None = None,
+        slot_items: dict[int, str] | None = None,
+        occluded_slots: list[int] | None = None,
         source: str = "hud_inventory",
         low_quality: bool = False,
         now: float | None = None,
     ) -> dict:
+        effective_slots: dict[int, str] = {}
+        if slot_items is not None:
+            for k, v in slot_items.items():
+                if v:
+                    effective_slots[int(k)] = str(v)
+
         clean: list[str] = []
         seen: set[str] = set()
         for x in items or ():
@@ -197,6 +207,16 @@ class InventoryTracker:
             if sx and sx not in seen:
                 seen.add(sx)
                 clean.append(sx)
+
+        # 非空但本帧未识别的槽位（如主动装备冷却倒计时/死亡灰化/悬停提示遮挡）：沿用该槽位已确认装备，绝不误判为已卖掉
+        if occluded_slots and self._slot_confirmed:
+            for s_idx in occluded_slots:
+                prev_iid = self._slot_confirmed.get(int(s_idx))
+                if prev_iid and int(s_idx) not in effective_slots:
+                    effective_slots[int(s_idx)] = prev_iid
+                    if prev_iid not in seen:
+                        seen.add(prev_iid)
+                        clean.append(prev_iid)
 
         cur_confirmed: list[str] = list(self._debouncer.confirmed or ())
         # 首次干净识别或严格新增装备（购买新件）立即晋升；删减/替换需连续帧防抖；清空需更长确认窗
@@ -210,6 +230,8 @@ class InventoryTracker:
         )
 
         if not low_quality and (changed or clean == confirmed):
+            if slot_items is not None:
+                self._slot_confirmed = dict(effective_slots)
             if scores:
                 self._confidence = round(sum(float(s) for s in scores) / len(scores), 3)
             elif clean:
