@@ -387,7 +387,7 @@ class Engine:
         return self.state.get("enemies")
 
     def _ensure_hero_bank(self):
-        """确保离线英雄头像库就绪（对局中直接启动时也可立即识别 Tab 记分板 10 人头像）。"""
+        """确保离线英雄头像库就绪（同时合入腾讯头像与拳头客户端新版头像，对局中直接启动也可识别 Tab 记分板）。"""
         if getattr(self, "_icon_bank", None) is not None:
             return self._icon_bank
         from .vision import portraits
@@ -398,14 +398,18 @@ class Engine:
         if not heroes:
             return None
         bundled = portraits.hero_icons()
-        imgs = {}
+        extra = portraits.client_icons()
+        imgs: dict[str, list] = {}
         for hid, h in heroes.items():
+            shid = str(hid)
             alias = h.get("alias")
             raw = bundled.get(alias) if alias else None
             if raw:
                 img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
                 if img is not None:
-                    imgs[str(hid)] = img
+                    imgs.setdefault(shid, []).append(img)
+            if extra and shid in extra:
+                imgs.setdefault(shid, []).append(extra[shid])
         if imgs:
             self._icon_bank = portraits.IconBank(imgs)
         return getattr(self, "_icon_bank", None)
@@ -477,8 +481,11 @@ class Engine:
                 cache_dir = getattr(self, "home", None)
                 item_dir = (cache_dir / "data" / "img" / "item") if cache_dir else None
                 meta = getattr(self.store, "item_metadata", None)
-                allowed = {str(k) for k in meta} if isinstance(meta, dict) and meta else None
-                bank = ItemIconBank.from_bundled(item_dir, allowed_ids=allowed)
+                if not isinstance(meta, dict) or not meta:
+                    ds = getattr(self.store, "dataset", None)
+                    meta = ds.optional_table("item_metadata.json") if ds is not None and hasattr(ds, "optional_table") else None
+                preferred = {str(k) for k in meta} if isinstance(meta, dict) and meta else None
+                bank = ItemIconBank.from_bundled(item_dir, preferred_ids=preferred)
                 if len(bank):
                     self._item_bank = bank
                     log.info("装备图标库：%d 件", len(bank))
@@ -628,7 +635,7 @@ class Engine:
         return mates, status
 
     def scan_loading_enemies(self, img, *, name_reader=None, portrait_boxes=None, name_boxes=None) -> dict | None:
-        """模块 C：加载界面按物理卡槽 0–4 识别敌方 5 名英雄（头像优先 + 缺失槽位名称 OCR 兜底）。"""
+        """模块 C：加载界面按物理卡槽 0–4 识别上下两排 10 名英雄（自动判定蓝/红方敌我 + 皮肤名后缀解析）。"""
         if not getattr(self.settings, "enemy_rules", True):
             return None
         existing = self.state.get("enemies")
@@ -641,13 +648,25 @@ class Engine:
             self._loading_tracker = tracker
         if tracker.done:
             return existing
-        kwargs = {}
-        if portrait_boxes is not None:
-            kwargs["portrait_boxes"] = portrait_boxes
-        if name_boxes is not None:
-            kwargs["name_boxes"] = name_boxes
         reader = self._read_loading_hero_name if name_reader is None else (None if name_reader is False else name_reader)
-        found = loading.read_enemies(img, getattr(self, "_icon_bank", None), name_reader=reader, **kwargs)
+        if portrait_boxes is None and name_boxes is None:
+            res = loading.read_loading_screen(
+                img,
+                getattr(self, "_icon_bank", None),
+                name_reader=reader,
+                my_hero_id=self.state.get("hero_id"),
+            )
+            found = res["enemies"]
+            self_hid = res.get("self_hero_id")
+            if self_hid and not self.state.get("hero_id") and not getattr(self, "_manual_hero", False):
+                self._set_hero_auto(str(self_hid), "loading_ocr")
+        else:
+            kwargs = {}
+            if portrait_boxes is not None:
+                kwargs["portrait_boxes"] = portrait_boxes
+            if name_boxes is not None:
+                kwargs["name_boxes"] = name_boxes
+            found = loading.read_enemies(img, getattr(self, "_icon_bank", None), name_reader=reader, **kwargs)
         locked = tracker.observe(found)
         if locked:
             return self.set_enemies(locked, source="loading_ocr", slot_entries=tracker.slot_details)
@@ -854,7 +873,6 @@ class Engine:
             getattr(self.settings, "enemy_rules", True)
             and not manual_full
             and not (getattr(self, "_loading_tracker", None) and self._loading_tracker.done)
-            and getattr(self, "_icon_bank", None) is not None
         )
         if not need_enemies:
             return
@@ -864,9 +882,11 @@ class Engine:
             return
         self._last_aux_scan = now
         try:
-            from .vision import capture
+            from .vision import capture, loading
             frame = capture.grab(rect)
             if capture.is_blank(frame):
+                return
+            if not loading.looks_like_loading_screen(frame):
                 return
             self.scan_loading_enemies(frame, name_reader=self._read_loading_hero_name)
         except Exception:
@@ -911,7 +931,9 @@ class Engine:
                     # 关店只清除 state['shop']，保留 state['inventory'] 持久化已购进度
                     self._set(shop=None)
             else:
-                if not shop_open or cur_now - last_full_shop >= 0.24:
+                shop_degraded = (self.state.get("shop") or {}).get("quality") == "degraded"
+                rescan_gap = 0.08 if shop_degraded else 0.24
+                if not shop_open or cur_now - last_full_shop >= rescan_gap:
                     t_grab0 = time.perf_counter()
                     frame = capture.grab(rect, mask=False)
                     grab_ms = (time.perf_counter() - t_grab0) * 1000.0
@@ -950,8 +972,8 @@ class Engine:
                         crop_origin=(ix0 - rect.left, iy0 - rect.top),
                     )
 
-        # 商店未打开时，轻量检测 Tab / O 记分板顶栏条带（~100KB，<0.5ms）
-        if not shop_hit and want_sb and cur_now - last_sb_scan >= 0.25:
+        # 商店未打开时，轻量检测 Tab / O 记分板顶栏条带（~100KB，<0.5ms）；短按 Tab 期间按 0.15s 快速采帧
+        if not shop_hit and want_sb and cur_now - last_sb_scan >= 0.15:
             sx0, sy0, sx1, sy1 = shop_mod.pixel_box(
                 sb_mod.DEFAULT_LAYOUT.header_box,
                 rect.width,
@@ -1077,6 +1099,20 @@ class Engine:
                 inv_state = self.state.get("inventory") or {}
                 owned_items = inv_state.get("confirmed") or ()
             owned = {str(x) for x in (owned_items or ())}
+            # 同源装备等价扩展：大乱斗/峡谷同图标 ID 变体 + 女神泪进化成装（买了进化体即视为已持有原件）
+            _EQUIV_ITEMS = (
+                ("126697", "6697"),  # 狂妄
+                ("123430", "3430"),  # 毁坏仪式
+                ("124011", "4011"),  # 花晓之剑
+                ("8010", "4010"),    # 放血者的诅咒
+                ("3004", "3042"),    # 魔宗 ↔ 魔切
+                ("3003", "3040"),    # 大天使之杖 ↔ 炽天使之拥
+                ("3119", "3121"),    # 凛冬之临 ↔ 末日寒冬
+            )
+            for a_id, b_id in _EQUIV_ITEMS:
+                if a_id in owned or b_id in owned:
+                    owned.add(a_id)
+                    owned.add(b_id)
             hero_obj = (self.store.heroes or {}).get(hid) or {}
             rules = (
                 item_rules.recommend_rule_items(
@@ -1508,8 +1544,62 @@ class Engine:
         txt, sc = OCR.get().recognize(crop)
         return self._hero_by_name(txt) if sc >= 0.6 else None
 
+    def _resolve_loading_hero_text(self, txt: str) -> str | None:
+        """解析加载页卡片上的英雄/皮肤名（如「暴走萝莉」「造物主维克托」「源计划：林易」「陆地王者4WD 布里茨」）。"""
+        s = (txt or "").strip()
+        if not s:
+            return None
+        heroes = getattr(self.store, "heroes", None) or {}
+        cache = getattr(self, "_loading_name_tables", None)
+        if not cache or cache[0] is not heroes:
+            by_name = {str(h["name"]): str(hid) for hid, h in heroes.items() if h.get("name")}
+            by_nick = {str(h["nick"]): str(hid) for hid, h in heroes.items() if h.get("nick")}
+            names_2plus = sorted(((k, v) for k, v in by_name.items() if len(k) >= 2), key=lambda kv: -len(kv[0]))
+            nicks_2plus = sorted(((k, v) for k, v in by_nick.items() if len(k) >= 2), key=lambda kv: -len(kv[0]))
+            names_1 = [(k, v) for k, v in by_name.items() if len(k) == 1]
+            cache = (heroes, by_name, by_nick, names_2plus, nicks_2plus, names_1)
+            self._loading_name_tables = cache
+        _, by_name, by_nick, names_2plus, nicks_2plus, names_1 = cache
+
+        # 1) 全串精确命中英雄名或默认皮肤称号（如「暴走萝莉」→ 金克丝，「异画师」→ 彗）
+        if s in by_name:
+            return by_name[s]
+        if s in by_nick:
+            return by_nick[s]
+
+        # 2) 按空白切分，末段精确命中（如「陆地王者4WD 布里茨」「源计划：林 易」）
+        parts = s.split()
+        if len(parts) >= 2:
+            last = parts[-1]
+            if last in by_name:
+                return by_name[last]
+            if last in by_nick:
+                return by_nick[last]
+
+        # 3) 去空格后做最长英雄名 / 称号后缀匹配（兼容 OCR 省略皮肤与英雄名间空格，如「造物主维克托」「十五周年纪念希维尔」）
+        compact = "".join(parts)
+        for nm, hid in names_2plus:
+            if compact.endswith(nm):
+                return hid
+        for nk, hid in nicks_2plus:
+            if compact.endswith(nk):
+                return hid
+
+        # 4) 单字英雄名后缀匹配（仅在前面有皮肤前缀且未命中 2 字以上英雄名时，如「源计划：林易」→ 易）
+        if len(compact) >= 3:
+            for nm, hid in names_1:
+                if compact.endswith(nm):
+                    return hid
+
+        # 5) 模糊匹配兜底（末段优先，其次整串）
+        if len(parts) >= 2 and len(parts[-1]) >= 2:
+            hid = self._hero_by_name(parts[-1])
+            if hid:
+                return hid
+        return self._hero_by_name(s)
+
     def _read_loading_hero_name(self, crop) -> tuple[str, float] | None:
-        """加载页头像匹配失败时的单槽位名称 OCR 兜底：跳过纯色/无文字纹理，返回 (hero_id, confidence)。"""
+        """加载页单槽位英雄/皮肤名称 OCR：跳过纯色/无文字纹理，返回 (hero_id, confidence)。"""
         if crop is None or getattr(crop, "size", 0) == 0:
             return None
         try:
@@ -1519,7 +1609,7 @@ class Engine:
             txt, sc = OCR.get().recognize(crop)
             if sc < 0.6:
                 return None
-            hid = self._hero_by_name(txt)
+            hid = self._resolve_loading_hero_text(txt)
             return (hid, float(sc)) if hid else None
         except Exception:
             log.debug("加载页名称 OCR 兜底跳过", exc_info=True)

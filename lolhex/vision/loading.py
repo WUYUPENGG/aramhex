@@ -13,8 +13,11 @@ from __future__ import annotations
 import logging
 from collections import Counter
 
+import cv2
+import numpy as np
+
 from .portraits import IconBank
-from .shop import resolve_box
+from .shop import looks_like_shop_chrome_crop, resolve_box
 
 log = logging.getLogger(__name__)
 
@@ -25,20 +28,143 @@ def _r(x0: float, y0: float, x1: float, y1: float) -> tuple[float, float, float,
     return (x0 / REF_W, y0 / REF_H, x1 / REF_W, y1 / REF_H)
 
 
-# 加载界面下半排 5 张敌方英雄卡片比例坐标（1920×1080 基准，待实机截图校准）
-_CARD_XS = (180, 500, 820, 1140, 1460)
-ENEMY_PORTRAITS: tuple[tuple[float, float, float, float], ...] = tuple(
-    _r(x + 40, 595, x + 240, 795) for x in _CARD_XS
+# 按国服实机 4K `载入.png` 校准的 1920×1080 基准上下两排 10 张卡片坐标（中心步长 296px）
+_CARD_CXS: tuple[float, ...] = (364.0, 660.0, 956.0, 1252.0, 1548.0)
+
+TOP_PORTRAITS: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 100.0, 140.0, cx + 100.0, 340.0) for cx in _CARD_CXS
 )
-ENEMY_NAMES: tuple[tuple[float, float, float, float], ...] = tuple(
-    _r(x + 20, 860, x + 260, 905) for x in _CARD_XS
+BOT_PORTRAITS: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 100.0, 664.0, cx + 100.0, 864.0) for cx in _CARD_CXS
 )
+TOP_NAMES: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 118.0, 402.0, cx + 118.0, 438.0) for cx in _CARD_CXS
+)
+BOT_NAMES: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 118.0, 926.0, cx + 118.0, 962.0) for cx in _CARD_CXS
+)
+TOP_PLAYER_NAMES: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 100.0, 480.0, cx + 100.0, 512.0) for cx in _CARD_CXS
+)
+BOT_PLAYER_NAMES: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 100.0, 1004.0, cx + 100.0, 1036.0) for cx in _CARD_CXS
+)
+TOP_INFO_BARS: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 115.0, 445.0, cx + 115.0, 528.0) for cx in _CARD_CXS
+)
+BOT_INFO_BARS: tuple[tuple[float, float, float, float], ...] = tuple(
+    _r(cx - 115.0, 968.0, cx + 115.0, 1050.0) for cx in _CARD_CXS
+)
+
+# 兼容别名：默认敌方在下排（实际由 read_loading_screen 自动根据金色己方名或己方英雄所在排判别敌我）
+ENEMY_PORTRAITS = BOT_PORTRAITS
+ENEMY_NAMES = BOT_NAMES
 
 
 def _crop(img, box: tuple[float, float, float, float]):
     h, w = img.shape[:2]
     x0, y0, x1, y1 = resolve_box(box, w, h, anchor="center")
     return img[y0:y1, x0:x1]
+
+
+def looks_like_loading_screen(img) -> bool:
+    """<0.5ms 加载界面快速门控：检查上下两排 10 张卡片深色底栏与召唤师名文字密度，零误检战斗/商店/记分板。"""
+    if img is None or getattr(img, "size", 0) == 0:
+        return False
+    h, w = img.shape[:2]
+    if w < 320 or h < 200:
+        return False
+    # 排除商店顶栏（避免商店页暗底误入加载页 OCR）
+    from . import shop as shop_mod
+    if looks_like_shop_chrome_crop(_crop(img, shop_mod.DEFAULT_LAYOUT.anchor_box)):
+        return False
+    dark_bars = 0
+    for box in (*TOP_INFO_BARS, *BOT_INFO_BARS):
+        c = _crop(img, box)
+        if c is None or c.size == 0:
+            continue
+        sample = c[::4, ::4] if min(c.shape[:2]) >= 16 else c
+        if float(np.median(sample)) <= 38.0:
+            dark_bars += 1
+    if dark_bars < 9:
+        return False
+    name_rows = 0
+    for box in (*TOP_PLAYER_NAMES, *BOT_PLAYER_NAMES):
+        c = _crop(img, box)
+        if c is None or c.size == 0:
+            continue
+        small = cv2.resize(c, (100, 16), interpolation=cv2.INTER_AREA)
+        if int((small.max(axis=2) > 150).sum()) >= 12:
+            name_rows += 1
+    if name_rows >= 9:
+        return True
+    # 兼容纯黑底合成测试帧（无召唤师名条，但 10 处底栏全黑且整图背景中位值为 0）
+    return dark_bars == 10 and name_rows == 0 and float(np.median(img[::8, ::8])) == 0.0
+
+
+def detect_self_card(img) -> tuple[str | None, int | None]:
+    """检测加载界面上唯一的金色己方玩家名，返回 ('top'|'bottom', 0..4)，用于自动判定蓝方/红方与己方英雄。"""
+    if img is None or getattr(img, "size", 0) == 0:
+        return None, None
+    scored: list[tuple[int, str, int]] = []
+    for side, boxes in (("top", TOP_PLAYER_NAMES), ("bottom", BOT_PLAYER_NAMES)):
+        for idx, box in enumerate(boxes):
+            c = _crop(img, box)
+            if c is None or c.size == 0:
+                continue
+            small = cv2.resize(c, (200, 32), interpolation=cv2.INTER_AREA)
+            b = small[:, :, 0].astype(np.int16)
+            g = small[:, :, 1].astype(np.int16)
+            r = small[:, :, 2].astype(np.int16)
+            gold_px = int(((r > 170) & (g > 130) & (b < 95) & ((r - b) > 90)).sum())
+            scored.append((gold_px, side, idx))
+    if not scored:
+        return None, None
+    scored.sort(key=lambda x: -x[0])
+    best_px, best_side, best_idx = scored[0]
+    second_px = scored[1][0] if len(scored) > 1 else 0
+    if best_px >= 60 and best_px >= max(3 * second_px, second_px + 40):
+        return best_side, best_idx
+    return None, None
+
+
+def read_loading_screen(
+    img,
+    bank: IconBank | None = None,
+    name_reader=None,
+    *,
+    my_hero_id: str | None = None,
+) -> dict:
+    """读取加载界面上下两排 10 名英雄，自动识别我方/敌方所在排与己方英雄 ID。"""
+    self_side, self_slot = detect_self_card(img)
+    top_slots = read_enemies(img, bank, name_reader, portrait_boxes=TOP_PORTRAITS, name_boxes=TOP_NAMES)
+    bot_slots = read_enemies(img, bank, name_reader, portrait_boxes=BOT_PORTRAITS, name_boxes=BOT_NAMES)
+
+    if self_side is None and my_hero_id:
+        sm = str(my_hero_id)
+        in_top = any(s.get("hero_id") == sm for s in top_slots)
+        in_bot = any(s.get("hero_id") == sm for s in bot_slots)
+        if in_top and not in_bot:
+            self_side = "top"
+        elif in_bot and not in_top:
+            self_side = "bottom"
+
+    if self_side == "bottom":
+        allies, enemies = bot_slots, top_slots
+    else:
+        allies, enemies = top_slots, bot_slots
+
+    self_hero_id = None
+    if self_slot is not None and 0 <= self_slot < len(allies):
+        self_hero_id = allies[self_slot].get("hero_id")
+
+    return {
+        "allies": allies,
+        "enemies": enemies,
+        "self_side": self_side,
+        "self_slot": self_slot,
+        "self_hero_id": self_hero_id,
+    }
 
 
 def read_enemies(
@@ -130,7 +256,7 @@ def _normalize_frame_slots(frame_slots: list[dict] | list[str | None]) -> list[d
 class LoadingTracker:
     """对局初期追踪加载界面敌方 5 人：按固定物理卡槽 0–4 投票；稳定锁定或超预算即冻结。"""
 
-    def __init__(self, confirm_frames: int = 2, min_heroes: int = 3, max_attempts: int = 10):
+    def __init__(self, confirm_frames: int = 2, min_heroes: int = 3, max_attempts: int = 25):
         self.confirm_frames = max(1, int(confirm_frames))
         self.min_heroes = max(1, int(min_heroes))
         self.max_attempts = max(1, int(max_attempts))

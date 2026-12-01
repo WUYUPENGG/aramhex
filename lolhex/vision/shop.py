@@ -23,7 +23,10 @@ from .protocol import SlotHysteresis
 log = logging.getLogger(__name__)
 
 REF_W, REF_H = 1920, 1080
-HUD_SCALE_CANDIDATES: tuple[float, ...] = (1.0, 0.85, 0.70, 0.55)
+SHOP_REF_X, SHOP_REF_Y = 408.0, 78.0
+SHOP_REF_W = 1042.0
+CAT_REL_XS: tuple[float, ...] = (35.0, 78.0, 128.0, 171.0, 220.0, 266.0, 312.0, 359.0)
+HUD_SCALE_CANDIDATES: tuple[float, ...] = (1.0, 0.92, 0.85, 0.78, 0.70, 0.62, 0.55)
 CATEGORY_TABS: tuple[tuple[str, str], ...] = (
     ("all", "全部"),
     ("popular", "热门"),
@@ -40,6 +43,8 @@ SIDE = 20
 SHIFTS = (-0.04, 0.0, 0.04)
 MIN_SCORE = 0.76
 MIN_MARGIN = 0.06
+INV_FALLBACK_SCORE = 0.56
+INV_FALLBACK_MARGIN = 0.16
 MIN_TEXTURE = 9.0
 
 
@@ -125,17 +130,21 @@ class ShopLayout:
 
 
 def default_layout() -> ShopLayout:
-    """按国服实机截图校准的 1920×1080 基准商店与底部 6 格装备栏布局（同时支持「所有物品」与「推荐」页）。"""
-    # 商店顶栏标签区：「推荐 | 所有物品 | 配装方案」
-    anchor = _r(336, 70, 998, 124)
-    all_items_tab = _r(565, 72, 785, 122)
-    # 「所有物品」页 8 个分类图标（全部/热门/战士/射手/刺客/法师/坦克/辅助，实机校准步长 47px）
-    cat_boxes = tuple(_r(370.0 + i * 47.0 - 18.0, 172.0, 370.0 + i * 47.0 + 18.0, 208.0) for i in range(8))
-    # 商店主商品列表区域（用于滚动无关的动态行列网格检测）
-    grid_region = _r(399, 227, 970, 772)
+    """按国服实机居中商店校准的 1920×1080 基准布局（左金边 x=408、顶金边 y=78，宽度 1042px）。"""
+    # 商店顶栏标签区：「推荐 | 所有物品 | 配装方案」（覆盖默认居中与略左拖的商店窗口）
+    anchor = _r(416, 80, 998, 126)
+    all_items_tab = _r(SHOP_REF_X + 226.0, SHOP_REF_Y + 0.0, SHOP_REF_X + 446.0, SHOP_REF_Y + 48.0)
+    # 「所有物品」页 8 个分类图标（全部/热门/战士/射手/刺客/法师/坦克/辅助，相对左金边实测 ±1px）
+    cat_boxes = tuple(
+        _r(SHOP_REF_X + rx - 18.0, SHOP_REF_Y + 108.0, SHOP_REF_X + rx + 18.0, SHOP_REF_Y + 144.0)
+        for rx in CAT_REL_XS
+    )
+    # 商店主商品列表区域（用于滚动无关的动态行列网格检测，覆盖完整 10 列装备）
+    grid_region = _r(SHOP_REF_X + 58.0, SHOP_REF_Y + 149.0, SHOP_REF_X + 644.0, SHOP_REF_Y + 706.0)
     # 静态网格兜底格子（1080p 基准：每格 38×38，列间距 55.5，行间距 75）
     grid = tuple(
-        _r(413.5 + col * 55.5, 242 + row * 75, 451.5 + col * 55.5, 280 + row * 75)
+        _r(SHOP_REF_X + 74.5 + col * 55.5, SHOP_REF_Y + 166.0 + row * 75.0,
+           SHOP_REF_X + 112.5 + col * 55.5, SHOP_REF_Y + 204.0 + row * 75.0)
         for row in range(3)
         for col in range(4)
     )
@@ -161,6 +170,93 @@ def default_layout() -> ShopLayout:
         category_boxes=cat_boxes,
         all_items_tab_box=all_items_tab,
     )
+
+
+def _shift_box(box: tuple[float, float, float, float], dx_rel: float, dy_rel: float) -> tuple[float, float, float, float]:
+    x0 = max(0.0, min(1.0, box[0] + dx_rel))
+    y0 = max(0.0, min(1.0, box[1] + dy_rel))
+    x1 = max(x0, min(1.0, box[2] + dx_rel))
+    y1 = max(y0, min(1.0, box[3] + dy_rel))
+    return (x0, y0, x1, y1)
+
+
+def shift_layout(layout: ShopLayout, dx_ref: float, dy_ref: float) -> ShopLayout:
+    """将商店窗口内部坐标按 1080p 基准偏移量 (dx_ref, dy_ref) 平移（底部 6 格背包坐标不变）。"""
+    if abs(dx_ref) < 1.5 and abs(dy_ref) < 1.5:
+        return layout
+    dx_rel = dx_ref / REF_W
+    dy_rel = dy_ref / REF_H
+    return ShopLayout(
+        anchor_box=_shift_box(layout.anchor_box, dx_rel, dy_rel),
+        grid_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.grid_boxes),
+        inventory_boxes=layout.inventory_boxes,
+        grid_region=_shift_box(layout.grid_region, dx_rel, dy_rel) if layout.grid_region is not None else None,
+        recommended_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.recommended_boxes),
+        popular_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.popular_boxes),
+        category_boxes=tuple(_shift_box(b, dx_rel, dy_rel) for b in layout.category_boxes),
+        all_items_tab_box=_shift_box(layout.all_items_tab_box, dx_rel, dy_rel) if layout.all_items_tab_box is not None else None,
+    )
+
+
+def detect_shop_offset(img) -> tuple[float, float]:
+    """<0.8ms 动态检测商店金边实际位置，返回相对默认居中商店 (408, 78) 的 1080p 基准偏移 (dx, dy)。
+
+    无论玩家将商店拖偏到屏幕何处，只要检测到左右金边（间距 ~1042px）与顶金边即自动对齐；
+    合成测试图或无金边帧返回 (0.0, 0.0) 保持默认布局。
+    """
+    if img is None or getattr(img, "size", 0) == 0:
+        return (0.0, 0.0)
+    h, w = img.shape[:2]
+    if w < 320 or h < 200:
+        return (0.0, 0.0)
+    s = ui_scale(w, h)
+    # 将居中 1920×1080 等效画布缩到 1/2（960×540）以极低开销定位金边
+    rx0, ry0, rx1, ry1 = resolve_box((0.0, 0.0, 1.0, 1.0), w, h, anchor="center")
+    canvas = img[ry0:ry1, rx0:rx1]
+    if canvas.size == 0 or s <= 0:
+        return (0.0, 0.0)
+    hw, hh = 960, 540
+    small = cv2.resize(canvas, (hw, hh), interpolation=cv2.INTER_AREA)
+    b = small[:, :, 0].astype(np.int16)
+    g = small[:, :, 1].astype(np.int16)
+    r = small[:, :, 2].astype(np.int16)
+    gold = (r > 65) & (g > 50) & ((r - b) > 22)
+
+    # 垂直金边：y in [60..370]（1080p: 120..740），左边界搜索 x in [60..330]（1080p: 120..660）
+    v_band = gold[60:370, :]
+    v_counts = v_band.sum(axis=0)
+    left_slice = v_counts[60:330]
+    if left_slice.size == 0:
+        return (0.0, 0.0)
+    lx_half = 60 + int(np.argmax(left_slice))
+    if int(v_counts[lx_half]) < 55:
+        return (0.0, 0.0)
+
+    # 验证右侧对称金边在 lx + 1042/2 (±22px) 处同样存在，彻底避免战局暖色误匹配
+    rx_lo = min(hw - 1, lx_half + 505)
+    rx_hi = min(hw, lx_half + 540)
+    if rx_hi <= rx_lo:
+        return (0.0, 0.0)
+    right_slice = v_counts[rx_lo:rx_hi]
+    rx_half = rx_lo + int(np.argmax(right_slice))
+    if int(v_counts[rx_half]) < 55:
+        return (0.0, 0.0)
+
+    # 顶金边：y in [12..100]（1080p: 24..200）跨 [lx_half, rx_half]
+    h_counts = gold[12:100, lx_half:rx_half].sum(axis=1)
+    if h_counts.size == 0:
+        return (0.0, 0.0)
+    ty_half = 12 + int(np.argmax(h_counts))
+    if int(h_counts[ty_half - 12]) < int((rx_half - lx_half) * 0.25):
+        return (0.0, 0.0)
+
+    x_left = lx_half * 2.0
+    y_top = ty_half * 2.0
+    dx = x_left - SHOP_REF_X
+    dy = y_top - SHOP_REF_Y
+    if abs(dx) > 360.0 or abs(dy) > 160.0:
+        return (0.0, 0.0)
+    return (dx, dy)
 
 
 DEFAULT_LAYOUT = default_layout()
@@ -207,11 +303,20 @@ class ItemMatch:
 class ItemIconBank:
     """离线装备图标向量库：毫秒级识别商店格子与底部装备栏里的装备 ID。"""
 
-    def __init__(self, icons: dict[str, np.ndarray], *, min_score: float = MIN_SCORE, min_margin: float = MIN_MARGIN):
+    def __init__(
+        self,
+        icons: dict[str, np.ndarray],
+        *,
+        min_score: float = MIN_SCORE,
+        min_margin: float = MIN_MARGIN,
+        preferred_ids: set[str] | None = None,
+    ):
         ids: list[str] = []
         feats: list[np.ndarray] = []
-        # 优先保留较短的标准装备 ID（如 2503），去掉与标准图标完全一致的斗魂/乱斗变体重复 ID（如 222503）
-        ordered = sorted(icons.items(), key=lambda kv: (len(str(kv[0])), str(kv[0])))
+        pref = {str(x) for x in (preferred_ids or ())}
+        # 优先保留当前模式统计表（item_metadata）中实际使用的装备 ID（如大乱斗 126697 狂妄、123430 毁坏仪式），
+        # 其次保留较短标准 ID，避免同图标峡谷旧 ID（如 6697/3430）把大乱斗核心 ID 去重删掉。
+        ordered = sorted(icons.items(), key=lambda kv: (0 if str(kv[0]) in pref else 1, len(str(kv[0])), str(kv[0])))
         for iid, img in ordered:
             f = _square_feature(img)
             if f is None:
@@ -228,7 +333,14 @@ class ItemIconBank:
     def __len__(self) -> int:
         return len(self.ids)
 
-    def classify(self, crop: np.ndarray) -> ItemMatch:
+    def _accept(self, best: float, second: float, *, overlay_fallback: bool = False) -> bool:
+        if best >= self.min_score and best - second >= self.min_margin:
+            return True
+        if overlay_fallback and best >= INV_FALLBACK_SCORE and best - second >= INV_FALLBACK_MARGIN:
+            return True
+        return False
+
+    def classify(self, crop: np.ndarray, *, overlay_fallback: bool = False) -> ItemMatch:
         if not self.ids or _flat(crop):
             return ItemMatch(None, 0.0, 0.0)
         h, w = crop.shape[:2]
@@ -255,10 +367,10 @@ class ItemIconBank:
         order = np.argsort(-sims)
         best = float(sims[order[0]])
         second = float(sims[order[1]]) if len(order) > 1 else 0.0
-        iid = self.ids[order[0]] if best >= self.min_score and best - second >= self.min_margin else None
+        iid = self.ids[order[0]] if self._accept(best, second, overlay_fallback=overlay_fallback) else None
         return ItemMatch(iid, best, second)
 
-    def classify_batch(self, crops: list[np.ndarray]) -> list[ItemMatch]:
+    def classify_batch(self, crops: list[np.ndarray], *, overlay_fallback: bool = False) -> list[ItemMatch]:
         """批量识别整页装备格子：单次 BLAS 矩阵乘（~1–3ms），仅对边缘模糊格补跑 9 位移精检。"""
         if not self.ids or not crops:
             return [ItemMatch(None, 0.0, 0.0) for _ in crops]
@@ -277,6 +389,7 @@ class ItemIconBank:
             feats.append(f)
         if feats:
             sims = np.stack(feats) @ self.mat.T  # (K, N_items)
+            refine_floor = 0.42 if overlay_fallback else 0.52
             for row_i, idx in enumerate(valid_idx):
                 row = sims[row_i]
                 if len(row) >= 2:
@@ -287,17 +400,23 @@ class ItemIconBank:
                     best, second = float(row[best_i]), float(row[sec_i])
                 else:
                     best_i, best, second = 0, float(row[0]), 0.0
-                if best >= self.min_score and best - second >= self.min_margin:
+                if self._accept(best, second, overlay_fallback=overlay_fallback):
                     results[idx] = ItemMatch(self.ids[best_i], best, second)
-                elif best >= 0.52:
-                    # 对暗灰/买不起或带微偏移边框的格子做 ±1px 9 位移精检
-                    results[idx] = self.classify(crops[idx])
+                elif best >= refine_floor:
+                    # 对暗灰/买不起、带冷却/层数角标或微偏移边框的格子做 ±1px 9 位移精检
+                    results[idx] = self.classify(crops[idx], overlay_fallback=overlay_fallback)
                 else:
                     results[idx] = ItemMatch(None, best, second)
         return [r if r is not None else ItemMatch(None, 0.0, 0.0) for r in results]
 
     @classmethod
-    def from_bundled(cls, cache_dir: Path | None = None, allowed_ids: set[str] | None = None) -> "ItemIconBank":
+    def from_bundled(
+        cls,
+        cache_dir: Path | None = None,
+        allowed_ids: set[str] | None = None,
+        *,
+        preferred_ids: set[str] | None = None,
+    ) -> "ItemIconBank":
         """从内置 item_icons.json（优先叠加本地缓存目录）构建装备图标库，完全离线。"""
         icons: dict[str, np.ndarray] = {}
         raw_items = bundled_icons().get("item") or {}
@@ -319,7 +438,7 @@ class ItemIconBank:
                 img = cv2.imdecode(np.fromfile(str(p), np.uint8), cv2.IMREAD_COLOR)
                 if img is not None:
                     icons[sid] = img
-        return cls(icons)
+        return cls(icons, preferred_ids=preferred_ids)
 
 
 def _crop(img, box: tuple[float, float, float, float], *, anchor: str = "center", hud_scale: float = 1.0):
@@ -341,9 +460,10 @@ def _pixel_box(
 
 
 def looks_like_shop_chrome_crop(crop) -> bool:
-    """<0.3ms 商店顶栏外观初筛（兼容 SDR 与 Windows HDR 泛白帧）。
+    """<0.3ms 商店顶栏外观初筛（兼容 SDR 与 Windows HDR 泛白帧，拒绝暗地面与海克斯三选一背景）。
 
-    - SDR：深蓝黑纯底面板（中位亮度 <= 85 且冷色调 B + 8 >= R）；
+    - SDR 深青蓝面板：中位亮度 <= 85，显著青蓝偏色（B - R >= 18）且均匀（MAD <= 12），
+      或极平纯色冷暗面板（B - R >= 8、MAD <= 3、std <= 4），彻底拒掉大乱斗暗灰地面（B - R ≈ 10–13、std >= 11）；
     - HDR（OLED / Mini-LED GDI 截屏泛灰抬升）：中灰蓝低纹理面板（中位亮度 <= 165、冷色调 B + 6 >= R、
       通道差温和 |B - G| <= 28，且原图抽样灰度标准差 <= 42、中位绝对偏差 MAD <= 16，拒掉高纹理战局与亮白画面）。
     """
@@ -353,14 +473,19 @@ def looks_like_shop_chrome_crop(crop) -> bool:
     med = np.median(small.reshape(-1, 3), axis=0)
     b, g, r = float(med[0]), float(med[1]), float(med[2])
     lum_max = max(b, g, r)
-    if lum_max <= 85.0 and b + 8.0 >= r:
-        return True
-    if 85.0 < lum_max <= 165.0 and b + 6.0 >= r and abs(b - g) <= 28.0:
-        sample = crop[::2, ::2] if min(crop.shape[:2]) >= 16 else crop
-        gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        g_med = float(np.median(gray))
-        mad = float(np.median(np.abs(gray - g_med)))
-        return float(gray.std()) <= 42.0 and mad <= 16.0
+    if lum_max > 165.0:
+        return False
+    sample = crop[::2, ::2] if min(crop.shape[:2]) >= 16 else crop
+    gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g_med = float(np.median(gray))
+    mad = float(np.median(np.abs(gray - g_med)))
+    std = float(gray.std())
+    if lum_max <= 85.0:
+        if b - r >= 18.0 and mad <= 12.0:
+            return True
+        return b - r >= 8.0 and mad <= 3.0 and std <= 4.0
+    if b + 6.0 >= r and abs(b - g) <= 28.0:
+        return std <= 42.0 and mad <= 16.0
     return False
 
 
@@ -475,7 +600,7 @@ def infer_item_category(types: list[str] | tuple[str, ...] | None) -> str:
 
 
 def detect_active_category(img, layout: ShopLayout = DEFAULT_LAYOUT) -> tuple[str | None, int | None]:
-    """<0.1ms 读取商店「所有物品」当前高亮的分类图标（按图标亮度 + 底部金条亮度综合判定）。"""
+    """<0.1ms 读取商店「所有物品」当前高亮的分类图标（按图标亮度 + 下方金色激活横条综合判定）。"""
     if img is None or getattr(img, "size", 0) == 0 or len(layout.category_boxes) != len(CATEGORY_TABS):
         return None, None
     scores: list[float] = []
@@ -485,15 +610,15 @@ def detect_active_category(img, layout: ShopLayout = DEFAULT_LAYOUT) -> tuple[st
             scores.append(0.0)
             continue
         bright = float(cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY).mean())
-        # 紧贴图标下方的激活金色亮条
-        bar_box = (box[0], box[3] - 0.002, box[2], min(1.0, box[3] + 0.015))
+        # 实测激活金色横条位于图标底边下方 +2..+12px（1080p 基准：y_top+146..156）
+        bar_box = (box[0], min(1.0, box[3] + 2.0 / REF_H), box[2], min(1.0, box[3] + 12.0 / REF_H))
         bar = _crop(img, bar_box, anchor="center")
         gold = 0.0
         if bar is not None and bar.size > 0:
             gold = float(np.maximum(0.0, bar[:, :, 2].astype(np.float32) + bar[:, :, 1].astype(np.float32) - 1.5 * bar[:, :, 0].astype(np.float32)).mean())
-        scores.append(bright + 0.35 * gold)
+        scores.append(bright + 0.55 * gold)
     order = sorted(range(len(scores)), key=lambda i: -scores[i])
-    if len(order) >= 2 and scores[order[0]] >= 50.0 and scores[order[0]] - scores[order[1]] >= 7.0:
+    if len(order) >= 2 and scores[order[0]] >= 55.0 and scores[order[0]] - scores[order[1]] >= 8.0:
         idx = order[0]
         return CATEGORY_TABS[idx][0], idx
     return None, None
@@ -690,8 +815,11 @@ def _match_inventory_detail(
         for rel in inventory_boxes
     ]
     inv_matches = (
-        [memo(("shop_inv", round(hud_scale, 2), idx), c, bank.classify, lambda m: m.sure) for idx, c in enumerate(inv_crops)]
-        if memo is not None else bank.classify_batch(inv_crops)
+        [
+            memo(("shop_inv", round(hud_scale, 2), idx), c, lambda x: bank.classify(x, overlay_fallback=True), lambda m: m.sure)
+            for idx, c in enumerate(inv_crops)
+        ]
+        if memo is not None else bank.classify_batch(inv_crops, overlay_fallback=True)
     )
     owned: list[str] = []
     scores: list[float] = []
@@ -829,9 +957,16 @@ def read_shop(
     if img is None or getattr(img, "size", 0) == 0 or not len(bank):
         return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
     if not is_shop_open(img, anchor_reader, layout):
-        if view_cache is not None:
-            view_cache.clear_live()
-        return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
+        # 若玩家把商店拖离了默认位置，尝试用金边动态定位后再校验一次顶栏
+        dx_ref, dy_ref = detect_shop_offset(img) if layout is DEFAULT_LAYOUT else (0.0, 0.0)
+        eff_layout = shift_layout(layout, dx_ref, dy_ref) if (dx_ref or dy_ref) else layout
+        if eff_layout is layout or not is_shop_open(img, anchor_reader, eff_layout):
+            if view_cache is not None:
+                view_cache.clear_live()
+            return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
+    else:
+        dx_ref, dy_ref = detect_shop_offset(img) if layout is DEFAULT_LAYOUT else (0.0, 0.0)
+        eff_layout = shift_layout(layout, dx_ref, dy_ref) if (dx_ref or dy_ref) else layout
     t_gate = time.perf_counter()
 
     h, w = img.shape[:2]
@@ -864,40 +999,40 @@ def read_shop(
     t_grid_ms = 0.0
     t_cls_ms = 0.0
     if view_cache is not None:
-        view_fp, slots = view_cache.lookup_slots(img, origin, layout)
+        view_fp, slots = view_cache.lookup_slots(img, origin, eff_layout)
     if slots is None:
         slots = []
         # 分流第 1 步：先用 3 张 80×80 大推荐卡极速判断（<0.5ms），命中 ≥2 张直接锁定「推荐」页跳过动态网格！
-        if layout.recommended_boxes:
+        if eff_layout.recommended_boxes:
             tc0 = time.perf_counter()
-            big_slots = _scan_boxes(layout.recommended_boxes, "shop_rec_big", anchor="center")
+            big_slots = _scan_boxes(eff_layout.recommended_boxes, "shop_rec_big", anchor="center")
             t_cls_ms += (time.perf_counter() - tc0) * 1000.0
             if len(big_slots) >= 2:
                 shop_tab = "recommended"
                 pop_slots: list[dict] = []
-                if layout.popular_boxes:
+                if eff_layout.popular_boxes:
                     tc1 = time.perf_counter()
-                    pop_slots = _scan_boxes(layout.popular_boxes, "shop_rec_pop", anchor="center")
+                    pop_slots = _scan_boxes(eff_layout.popular_boxes, "shop_rec_pop", anchor="center")
                     t_cls_ms += (time.perf_counter() - tc1) * 1000.0
                 slots = big_slots + pop_slots
         if shop_tab != "recommended":
-            if layout.grid_region is not None:
+            if eff_layout.grid_region is not None:
                 tg0 = time.perf_counter()
-                dyn_boxes = detect_shop_grid(img, layout.grid_region)
+                dyn_boxes = detect_shop_grid(img, eff_layout.grid_region)
                 t_grid_ms = (time.perf_counter() - tg0) * 1000.0
                 if dyn_boxes:
                     tc0 = time.perf_counter()
                     slots = _scan_boxes(dyn_boxes, "shop_dyn", anchor="raw")
                     t_cls_ms += (time.perf_counter() - tc0) * 1000.0
-            if len(slots) < 2 and layout.grid_boxes:
+            if len(slots) < 2 and eff_layout.grid_boxes:
                 tc0 = time.perf_counter()
-                slots = _scan_boxes(layout.grid_boxes, "shop_grid", anchor="center")
+                slots = _scan_boxes(eff_layout.grid_boxes, "shop_grid", anchor="center")
                 t_cls_ms += (time.perf_counter() - tc0) * 1000.0
         if view_cache is not None and slots and (anchor_reader is not None or len(slots) >= min_slots_without_anchor):
             view_cache.store_slots(img, origin, view_fp, slots)
     else:
         # 命中缓存时也快速识别是否处于「推荐」页
-        if layout.recommended_boxes and any(((s["box"][2] - s["box"][0]) / max(0.25, ui_scale(w, h))) >= 60 for s in slots):
+        if eff_layout.recommended_boxes and any(((s["box"][2] - s["box"][0]) / max(0.25, ui_scale(w, h))) >= 60 for s in slots):
             shop_tab = "recommended"
 
     raw_count = len(slots)
@@ -907,7 +1042,7 @@ def read_shop(
         else raw_count < min(2, min_slots_without_anchor)
     )
 
-    active_cat, active_cat_idx = (None, None) if shop_tab == "recommended" else detect_active_category(img, layout)
+    active_cat, active_cat_idx = (None, None) if shop_tab == "recommended" else detect_active_category(img, eff_layout)
     if view_cache is not None and (slots or view_cache.has_live_slots):
         # 格子数阈值判断前先过滞回器：单帧遮挡/低质量帧沿用上一帧稳定装备格与页签上下文，不闪烁
         slots = view_cache.stabilize_slots((w, h, origin, shop_tab, active_cat), slots, degraded=raw_degraded)
@@ -934,7 +1069,7 @@ def read_shop(
     inv = read_inventory(
         img,
         bank,
-        layout=layout,
+        layout=eff_layout,
         memo=memo,
         view_cache=view_cache,
         hud_scale=hud_scale,
@@ -946,14 +1081,14 @@ def read_shop(
     cat_px = (
         {
             code: _pixel_box(box, w, h, origin, anchor="center")
-            for (code, _cn), box in zip(CATEGORY_TABS, layout.category_boxes)
+            for (code, _cn), box in zip(CATEGORY_TABS, eff_layout.category_boxes)
         }
-        if layout.category_boxes
+        if eff_layout.category_boxes
         else {}
     )
     all_tab_px = (
-        _pixel_box(layout.all_items_tab_box, w, h, origin, anchor="center")
-        if layout.all_items_tab_box is not None
+        _pixel_box(eff_layout.all_items_tab_box, w, h, origin, anchor="center")
+        if eff_layout.all_items_tab_box is not None
         else None
     )
     return {
@@ -972,7 +1107,7 @@ def read_shop(
         "active_category_idx": active_cat_idx,
         "category_boxes": cat_px,
         "all_items_tab_box": all_tab_px,
-        "anchor_px": _pixel_box(layout.anchor_box, w, h, origin, anchor="center"),
+        "anchor_px": _pixel_box(eff_layout.anchor_box, w, h, origin, anchor="center"),
         "hud_scale": round(active_hud_scale, 2),
         "timing_ms": {
             "gate": round((t_gate - t0) * 1000.0, 2),

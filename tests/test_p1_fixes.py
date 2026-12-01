@@ -373,3 +373,136 @@ def test_mirror_data_stale_pack_removal_validation_and_index_filtering(tmp_path)
         "patches/16.99/normal",
         "patches/16.99/first_prismatic",
     ]
+
+
+# ==================== 实机反馈回归：大乱斗装备 ID 保留、底部栏角标容错、商店动态金边对齐与暗地面拒检 ====================
+
+
+def test_item_bank_prefers_aram_metadata_ids_and_advances_after_hubris(tmp_path):
+    """Engine._ensure_item_bank 必须优先保留大乱斗 item_metadata 中的专属 ID（如 126697 狂妄 / 123430 毁坏仪式）。"""
+    import base64
+
+    import cv2
+    import numpy as np
+
+    from lolhex.data.icons import bundled_icons
+    from lolhex.vision import shop as shop_mod
+
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("904")  # 亚恒：核心 #1 狂妄 (126697) → #2 死亡之舞 (6333)
+    bank = eng._ensure_item_bank()
+    assert bank is not None
+    assert "126697" in bank.ids
+    assert "123430" in bank.ids
+    assert "124011" in bank.ids
+    assert "8010" in bank.ids
+
+    raw_items = bundled_icons().get("item") or {}
+    hubris = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items["126697"]), np.uint8), cv2.IMREAD_COLOR)
+    m = bank.classify(hubris)
+    assert m.sure and m.item_id == "126697"
+
+    # 模拟底部栏带冷却/层数数字遮罩（仍需通过 overlay_fallback 高领先差兜底命中）
+    overlaid = hubris.copy()
+    cv2.putText(overlaid, "5", (18, 46), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (255, 255, 255), 3)
+    m_ov = bank.classify(overlaid, overlay_fallback=True)
+    assert m_ov.sure and m_ov.item_id == "126697"
+
+    # 已出狂妄后自动推进到 #2 死亡之舞（不再停留在 #1）
+    rec = eng.shop_recommendations("904", owned_items=["3177", "126697"])
+    assert rec is not None
+    assert rec["build_stage"] == "core_2"
+    assert rec["next_recommended_id"] == "6333"
+
+    # 即使传入旧峡谷 ID 6697 或女神泪进化体 3042，也按同源等价识别为已购
+    rec_alias = eng.shop_recommendations("904", owned_items=["6697"])
+    assert rec_alias is not None and rec_alias["build_stage"] == "core_2"
+    eng.stop()
+
+
+def test_shop_dynamic_offset_alignment_and_dark_ground_rejection():
+    """商店被拖离默认位置时 detect_shop_offset 应准确对齐金边；关店后暗灰战局地面不得误过顶栏门控。"""
+    import numpy as np
+
+    from lolhex.vision import shop as shop_mod
+
+    # 1) 模拟向左拖动 68px、向上 2px 的商店金边
+    canvas = np.full((1080, 1920, 3), (30, 26, 22), np.uint8)
+    x_l, y_t = 340, 76
+    x_r, y_b = x_l + 1042, y_t + 700
+    gold = (35, 110, 145)
+    canvas[y_t : y_t + 3, x_l:x_r] = gold
+    canvas[y_t:y_b, x_l : x_l + 3] = gold
+    canvas[y_t:y_b, x_r - 3 : x_r] = gold
+    dx, dy = shop_mod.detect_shop_offset(canvas)
+    assert abs(dx - (x_l - shop_mod.SHOP_REF_X)) <= 4.0
+    assert abs(dy - (y_t - shop_mod.SHOP_REF_Y)) <= 4.0
+
+    shifted = shop_mod.shift_layout(shop_mod.DEFAULT_LAYOUT, dx, dy)
+    # 刺客（idx=4）中心应跟随左金边同步左移 ~68px，而底部装备栏坐标保持不动
+    orig_cx = (shop_mod.DEFAULT_LAYOUT.category_boxes[4][0] + shop_mod.DEFAULT_LAYOUT.category_boxes[4][2]) * 0.5 * 1920
+    new_cx = (shifted.category_boxes[4][0] + shifted.category_boxes[4][2]) * 0.5 * 1920
+    assert abs((new_cx - orig_cx) - dx) <= 1.0
+    assert shifted.inventory_boxes == shop_mod.DEFAULT_LAYOUT.inventory_boxes
+
+    # 2) 大乱斗暗灰带纹理战斗地面（B-R≈11, std≈14, mad≈6）必须拒绝；真实深青蓝顶栏（B-R≈30, mad≈2）必须放行
+    rng = np.random.default_rng(42)
+    ground = np.clip(
+        np.array([35, 30, 24], dtype=np.int16) + rng.integers(-18, 19, size=(54, 600, 3)),
+        0,
+        255,
+    ).astype(np.uint8)
+    assert shop_mod.looks_like_shop_chrome_crop(ground) is False
+
+    real_shop_hdr = np.clip(
+        np.array([34, 24, 3], dtype=np.int16) + rng.integers(-3, 4, size=(54, 600, 3)),
+        0,
+        255,
+    ).astype(np.uint8)
+    assert shop_mod.looks_like_shop_chrome_crop(real_shop_hdr) is True
+
+
+def test_loading_skin_name_parser_and_red_blue_side_detection(tmp_path):
+    """加载页应正确解析皮肤前缀、单字英雄名与默认称号，并根据金色己方名自动判定蓝/红方敌我。"""
+    import numpy as np
+
+    from lolhex.vision import loading, shop as shop_mod
+
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    cases = {
+        "暴走萝莉": "222",
+        "造物主维克托": "112",
+        "至高君王玛尔扎哈": "90",
+        "丧尸布兰德": "63",
+        "陆地王者4WD 布里茨": "53",
+        "十五周年纪念 希维尔": "15",
+        "源计划：林易": "11",
+        "黑夜使者 厄斐琉斯": "523",
+        "异画师": "910",
+        "银河魔装机神希瓦娜": "102",
+    }
+    for raw_txt, expected_hid in cases.items():
+        assert eng._resolve_loading_hero_text(raw_txt) == expected_hid
+
+    # 模拟红方加载页：金色玩家名位于下排槽位 2 → 下排为我方、上排为敌方
+    frame = np.full((1080, 1920, 3), (45, 45, 45), np.uint8)
+    for box in (*loading.TOP_INFO_BARS, *loading.BOT_INFO_BARS):
+        x0, y0, x1, y1 = shop_mod.resolve_box(box, 1920, 1080, anchor="center")
+        frame[y0:y1, x0:x1] = (15, 15, 18)
+    for idx, box in enumerate((*loading.TOP_PLAYER_NAMES, *loading.BOT_PLAYER_NAMES)):
+        x0, y0, x1, y1 = shop_mod.resolve_box(box, 1920, 1080, anchor="center")
+        color = (40, 190, 235) if idx == 7 else (230, 230, 230)  # 下排 slot 2 为金色己方名
+        frame[y0 + 8 : y0 + 20, x0 + 25 : x0 + 145] = color
+
+    assert loading.looks_like_loading_screen(frame) is True
+    assert loading.detect_self_card(frame) == ("bottom", 2)
+
+    top_ids = ["15", "11", "523", "910", "102"]
+    bot_ids = ["222", "112", "90", "63", "53"]
+    seq = iter(top_ids + bot_ids)
+    res = loading.read_loading_screen(frame, None, lambda _c: (next(seq), 0.99))
+    assert res["self_side"] == "bottom"
+    assert res["self_hero_id"] == "90"
+    assert [s["hero_id"] for s in res["enemies"]] == top_ids
+    assert [s["hero_id"] for s in res["allies"]] == bot_ids
+    eng.stop()
