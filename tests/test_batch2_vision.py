@@ -121,7 +121,9 @@ def test_loading_enemies_falls_back_to_name_reader():
     names = ["99", "63", "134", "516", "51"]
     it = iter(names)
     found = loading.read_enemies(frame, bank=None, name_reader=lambda _crop: next(it, None))
-    assert found == names
+    assert [s["slot"] for s in found] == [0, 1, 2, 3, 4]
+    assert [s["hero_id"] for s in found] == names
+    assert all(s["source"] == "name_ocr" for s in found)
 
 
 # ==================== B：商店装备识别 + ShopLayer 绘制 ====================
@@ -371,7 +373,9 @@ def test_shop_and_loading_multi_aspect_ultrawide_and_16_10(tmp_path, size):
     lframe = np.zeros((h, w, 3), np.uint8)
     for hid, box in zip(enemy_ids, loading.ENEMY_PORTRAITS):
         _paste_resolved(lframe, bank_icons[hid], box, anchor="center")
-    assert loading.read_enemies(lframe, pbank) == enemy_ids
+    found_loading = loading.read_enemies(lframe, pbank)
+    assert [s["hero_id"] for s in found_loading] == enemy_ids
+    assert [s["slot"] for s in found_loading] == [0, 1, 2, 3, 4]
 
 
 def test_shop_hdr_washed_out_chrome_gate_and_rejects_gameplay():
@@ -420,7 +424,7 @@ def test_shop_hud_scale_auto_calibration(tmp_path):
     assert cache.hud_scale == 0.85 and cache.hud_scale_locked is True
 
 
-def test_aux_ingame_tick_top_bar_gate_skips_full_grab_when_closed(tmp_path, monkeypatch):
+def test_shop_loop_top_bar_gate_skips_full_grab_when_closed(tmp_path, monkeypatch):
     from lolhex.vision import capture, window
 
     eng = Engine(Settings(check_data_updates=False), home=tmp_path)
@@ -428,24 +432,26 @@ def test_aux_ingame_tick_top_bar_gate_skips_full_grab_when_closed(tmp_path, monk
     eng.settings.enemy_rules = False
     grabbed = []
 
-    def fake_grab(rect):
-        grabbed.append((rect.width, rect.height))
+    def fake_grab(rect, mask=True):
+        grabbed.append((rect.width, rect.height, mask))
         return np.full((rect.height, rect.width, 3), (230, 230, 230), np.uint8)
 
     monkeypatch.setattr(capture, "grab", fake_grab)
-    eng._last_aux_scan = 0.0
-    eng._aux_ingame_tick(window.Rect(0, 0, 1920, 1080))
-    # 未开商店时仅抓取顶栏极小条带，绝不触发全屏 1920×1080 截屏
+    # 关店状态下仅抓取顶栏极小条带（mask=False），绝不触发全屏 1920×1080 截屏
+    eng._shop_loop_step(window.Rect(0, 0, 1920, 1080), now=10.0, last_inv_scan=10.0)
     assert len(grabbed) == 1
-    assert grabbed[0][0] < 900 and grabbed[0][1] < 100
+    assert grabbed[0][0] < 900 and grabbed[0][1] < 100 and grabbed[0][2] is False
 
-    # 顶栏变为深蓝黑商店条后，立刻触发全屏抓帧
+    # 顶栏变为深蓝黑商店条后，立刻触发全屏抓帧（mask=False）
     grabbed.clear()
-    eng._last_aux_scan = 0.0
-    monkeypatch.setattr(capture, "grab", lambda rect: (grabbed.append((rect.width, rect.height)), np.full((rect.height, rect.width, 3), (26, 18, 12), np.uint8))[1])
-    eng._aux_ingame_tick(window.Rect(0, 0, 1920, 1080))
+    monkeypatch.setattr(
+        capture,
+        "grab",
+        lambda rect, mask=True: (grabbed.append((rect.width, rect.height, mask)), np.full((rect.height, rect.width, 3), (26, 18, 12), np.uint8))[1],
+    )
+    eng._shop_loop_step(window.Rect(0, 0, 1920, 1080), now=11.0, last_inv_scan=11.0)
     assert len(grabbed) == 2
-    assert grabbed[1] == (1920, 1080)
+    assert grabbed[1] == (1920, 1080, False)
 
 
 def test_teammate_profile_notebook_summary_and_cards(tmp_path, monkeypatch):
@@ -561,18 +567,17 @@ def test_shop_close_clears_immediately_and_overlay_pin_button_and_b1_token(tmp_p
     eng.set_hero("103")
     eng.settings.enemy_rules = False
 
-    # 1) 已开商店状态 → 顶栏变为亮色非商店画面时，无需全屏截屏立即清空 state['shop']
+    # 1) 已开商店状态 → 顶栏变为亮色非商店画面时，_shop_loop_step 无需全屏截屏立即清空 state['shop']
     eng._set(shop={"open": True, "slots": [{"item_id": "2503", "box": (0, 0, 40, 40)}], "owned_items": []})
     grabbed = []
     monkeypatch.setattr(
         capture,
         "grab",
-        lambda rect: (grabbed.append((rect.width, rect.height)), np.full((rect.height, rect.width, 3), (235, 235, 235), np.uint8))[1],
+        lambda rect, mask=True: (grabbed.append((rect.width, rect.height, mask)), np.full((rect.height, rect.width, 3), (235, 235, 235), np.uint8))[1],
     )
-    eng._last_aux_scan = 0.0
-    eng._aux_ingame_tick(window.Rect(0, 0, 1920, 1080))
+    eng._shop_loop_step(window.Rect(0, 0, 1920, 1080), now=10.0, last_inv_scan=10.0)
     assert eng.snapshot()["shop"] is None
-    assert len(grabbed) == 1 and grabbed[0][0] < 900 and grabbed[0][1] < 100
+    assert len(grabbed) == 1 and grabbed[0][0] < 900 and grabbed[0][1] < 100 and grabbed[0][2] is False
 
     # 2) overlay_pin_button=True 时，即使 overlay_on_demand=True 也会常驻显示小浮球
     eng._set(phase="ingame")

@@ -87,6 +87,26 @@ def _read_json_if_exists(path: Path) -> dict | None:
         return None
 
 
+def _pack_matches_manifest(pack_path: Path, manifest: dict) -> bool:
+    """核验已有 .pack.xz 的解包文件集合与全部 SHA-256 是否与当前 manifest 完全一致。"""
+    if not pack_path.is_file():
+        return False
+    files = manifest.get("files") or {}
+    try:
+        unpacked = unpack(pack_path.read_bytes())
+    except (DatasetError, OSError, ValueError):
+        return False
+    if set(unpacked.keys()) != set(files.keys()):
+        return False
+    for name, meta in files.items():
+        body = unpacked.get(name)
+        if body is None or hashlib.sha256(body).hexdigest() != meta["sha256"]:
+            return False
+        if "size" in meta and len(body) != meta["size"]:
+            return False
+    return True
+
+
 def _sync_one_dataset(
     manifest: dict,
     out_root: Path,
@@ -108,16 +128,20 @@ def _sync_one_dataset(
         not force
         and existing_manifest is not None
         and _manifest_sig(existing_manifest) == _manifest_sig(manifest)
-        and (not build_pack or pack_path.is_file())
+        and (not build_pack or _pack_matches_manifest(pack_path, manifest))
     ):
         try:
             Dataset(target_dir, "mirror")
+            removed_stale_pack = False
+            if not build_pack and pack_path.is_file():
+                pack_path.unlink(missing_ok=True)
+                removed_stale_pack = True
             raw_bytes = sum(int(f.get("size") or 0) for f in manifest["files"].values())
             return {
                 "path": rel_path,
                 "patch": manifest.get("patch"),
                 "seq": manifest.get("seq"),
-                "updated": False,
+                "updated": removed_stale_pack,
                 "raw_bytes": raw_bytes,
                 "pack_bytes": pack_path.stat().st_size if pack_path.is_file() else 0,
             }
@@ -168,6 +192,9 @@ def _sync_one_dataset(
             staging.rename(target_dir)
             if tmp_pack is not None:
                 tmp_pack.replace(pack_path)
+            else:
+                # --no-pack 发布新数据时必须移除旧 pack，避免对外残留旧版本压缩包
+                pack_path.unlink(missing_ok=True)
         except OSError:
             if not target_dir.exists() and old.exists():
                 old.rename(target_dir)
@@ -225,14 +252,16 @@ def sync_mirror(
         except Exception:
             index_data = None
 
-    results = [_sync_one_dataset(manifest, out_root, read_file=read_fn, build_pack=build_pack, force=force)]
+    main_res = _sync_one_dataset(manifest, out_root, read_file=read_fn, build_pack=build_pack, force=force)
+    results = [main_res]
+    synced_paths: set[str] = {str(main_res["path"]).strip("/")}
 
     # 写根目录 latest.json（原子替换）
     latest_tmp = out_root / "latest.json.tmp"
     latest_tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     latest_tmp.replace(out_root / "latest.json")
 
-    # 可选同步 index.json 与最新活动规则（如首次必棱彩）
+    # 可选同步 index.json 与最新活动规则（如首次必棱彩）；镜像索引只保留实际同步并通过校验的数据集
     if isinstance(index_data, dict):
         if include_events:
             datasets = index_data.get("datasets") or []
@@ -248,11 +277,19 @@ def sync_mirror(
                 seen_modes.add(mode)
                 ev_manifest = {**ds_entry, "schema_version": ds_entry.get("schema_version", 1)}
                 try:
-                    results.append(_sync_one_dataset(ev_manifest, out_root, read_file=read_fn, build_pack=build_pack, force=force))
+                    ev_res = _sync_one_dataset(ev_manifest, out_root, read_file=read_fn, build_pack=build_pack, force=force)
+                    results.append(ev_res)
+                    synced_paths.add(str(ev_res["path"]).strip("/"))
                 except Exception as exc:
                     print(f"[跳过活动数据 {mode}] {exc}", file=sys.stderr)
+        raw_datasets = index_data.get("datasets") or []
+        filtered_datasets = [
+            d for d in raw_datasets
+            if isinstance(d, dict) and str(d.get("path") or "").strip("/") in synced_paths
+        ]
+        filtered_index = {**index_data, "datasets": filtered_datasets}
         idx_tmp = out_root / "index.json.tmp"
-        idx_tmp.write_text(json.dumps(index_data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        idx_tmp.write_text(json.dumps(filtered_index, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         idx_tmp.replace(out_root / "index.json")
 
     return {

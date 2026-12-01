@@ -766,7 +766,8 @@ class BuildsBoard(QWidget):
             panel_data = self.engine.hero_panel(hid)
         enemies = snap.get("enemies")
         enemy_ids = tuple(h["hero_id"] for h in ((enemies or {}).get("heroes") or []))
-        live_owned = tuple((snap.get("shop") or {}).get("owned_items") or ())
+        inv_confirmed = (snap.get("inventory") or {}).get("confirmed")
+        live_owned = tuple(inv_confirmed) if inv_confirmed else tuple((snap.get("shop") or {}).get("owned_items") or ())
         dd = snap.get("data") or {}
         sig = (
             hid,

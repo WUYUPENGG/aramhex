@@ -233,6 +233,8 @@ class Settings:
         self.forced: dict = {}  # 云控正在强制的项 → 玩家原来的值；存文件时写原来的值
         self.debug_mode = False  # 调试模式（debug.txt / --debug / 测试版）：详细日志 + 自动截图；不存进设置文件
         self._lock = threading.RLock()  # 界面线程和后台线程（上传日志等）都会存设置
+        self._path: Path | None = None  # 指定独立配置文件路径（如预览服务临时目录）；不存进设置文件
+        self._persist: bool = True  # False 时禁止持久化写盘（预览服务等隔离场景）
 
     def set_by_user(self, key: str, value) -> None:
         """玩家自己改了某一项（设置页、托盘、分段下拉框）：记成玩家改的；云控正在强制这一项时，
@@ -251,7 +253,8 @@ class Settings:
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":
-        path = path or app_home() / "config.json"
+        explicit_path = Path(path) if path is not None else None
+        path = explicit_path or app_home() / "config.json"
         log = logging.getLogger(__name__)
         data: dict = {}
         broken = False
@@ -266,6 +269,8 @@ class Settings:
         known = {f.name for f in fields(cls)}
         s = cls(**{k: v for k, v in data.items() if k in known and k != "extra"})
         s.extra = {k: v for k, v in data.items() if k not in known and k not in REMOVED}
+        if explicit_path is not None:
+            s._path = explicit_path
         if not isinstance(s.user_set, list):
             s.user_set = []
         # 1.1.6 试用版曾自动绑定 F8。仅撤掉未主动设置的旧默认，保留自定义和禁用值。
@@ -358,7 +363,9 @@ class Settings:
 
     def save(self, path: Path | None = None) -> bool:
         """写设置文件；写不进去（只读、权限、磁盘满）只记日志，返回 False，程序照常用。"""
-        path = path or app_home() / "config.json"
+        if not getattr(self, "_persist", True):
+            return True
+        path = path or getattr(self, "_path", None) or app_home() / "config.json"
         with self._lock:
             data = asdict(self)
             data.update(self.forced)  # 云控强制的项存玩家原来的值：云控撤掉就恢复

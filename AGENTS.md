@@ -72,7 +72,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 8. 测试包**默认只出便携版**：安装包的 AppId 和官方版相同（`packaging/LolHex.iss:14`），
    装上去会被当成官方版升级。要验安装流程才用 Run workflow 取消勾选。
 9. 测试完整跑法（本机）：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q`，
-   期望 `1293 passed, 18 skipped`（18 = Windows-only；原 6 个字体度量测试已随 `overlay.py` 1px 截断修复解锁通过）。
+   期望 `1307 passed, 18 skipped`（18 = Windows-only；含 P0-1 至 P0-5 与 P1-6 至 P1-11 识别状态协议、防抖与一致性回归测试）。
 
 ## 3. 环境事实（别踩）
 

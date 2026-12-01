@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from ..data.icons import bundled_icons
+from .protocol import SlotHysteresis
 
 log = logging.getLogger(__name__)
 
@@ -499,7 +500,7 @@ def detect_active_category(img, layout: ShopLayout = DEFAULT_LAYOUT) -> tuple[st
 
 
 class ShopViewCache:
-    """商店分类页/滚动视图记忆缓存（LRU）+ 本局 HUD 缩放记忆 + 2 帧防闪烁滞回器。"""
+    """商店分类页/滚动视图记忆缓存（LRU）+ 本局 HUD 缩放记忆 + 公共 N 帧防闪烁滞回器。"""
 
     def __init__(self, max_views: int = 24, tol: float = 3.5, hold_misses: int = 2):
         self.max_views = max_views
@@ -509,8 +510,8 @@ class ShopViewCache:
         self._inv_key: tuple[int, int, float] | None = None
         self._inv_thumb: np.ndarray | None = None
         self._inv_owned: list[str] | None = None
-        self._stable_ctx: tuple | None = None
-        self._stable_slots: dict[tuple[int, int], tuple[dict, int]] = {}
+        self._inv_meta: dict | None = None
+        self._hysteresis = SlotHysteresis(hold_misses=hold_misses)
         self.hud_scale: float = 1.0
         self.hud_scale_locked: bool = False
         self.hits = 0
@@ -521,39 +522,30 @@ class ShopViewCache:
         self._inv_key = None
         self._inv_thumb = None
         self._inv_owned = None
-        self._stable_ctx = None
-        self._stable_slots.clear()
+        self._inv_meta = None
+        self._hysteresis.clear()
         self.hud_scale = 1.0
         self.hud_scale_locked = False
 
     def clear_live(self) -> None:
-        """商店关闭时清掉跨帧滞回，但保留本局已学过的各分类视图缓存与 HUD 缩放。"""
-        self._stable_ctx = None
-        self._stable_slots.clear()
+        """商店关闭或连续低质量超窗时清掉跨帧滞回，但保留本局已学过的各分类视图缓存与 HUD 缩放。"""
+        self._hysteresis.clear()
 
-    def stabilize_slots(self, ctx: tuple, slots: list[dict]) -> list[dict]:
-        """同一商店页签/分类下的 2 帧防抖滞回：鼠标悬停或提示浮层遮住单个格子时不闪烁。"""
-        if ctx != self._stable_ctx:
-            self._stable_ctx = ctx
-            self._stable_slots = {}
-        current_keys: set[tuple[int, int]] = set()
-        for s in slots:
-            bx = s.get("box") or (0, 0, 0, 0)
-            key = (int((bx[0] + bx[2]) // 24), int((bx[1] + bx[3]) // 24))
-            current_keys.add(key)
-            self._stable_slots[key] = (dict(s), 0)
-        expired: list[tuple[int, int]] = []
-        for key, (saved, misses) in list(self._stable_slots.items()):
-            if key not in current_keys:
-                if misses + 1 <= self.hold_misses:
-                    self._stable_slots[key] = (saved, misses + 1)
-                else:
-                    expired.append(key)
-        for key in expired:
-            self._stable_slots.pop(key, None)
-        out = [dict(saved) for saved, _ in self._stable_slots.values()]
-        out.sort(key=lambda s: ((s.get("box") or (0, 0, 0, 0))[1], (s.get("box") or (0, 0, 0, 0))[0]))
-        return out
+    @property
+    def has_live_slots(self) -> bool:
+        return self._hysteresis.has_slots
+
+    @property
+    def degraded_streak(self) -> int:
+        return self._hysteresis.degraded_streak
+
+    @property
+    def live_ctx(self) -> tuple | None:
+        return self._hysteresis.ctx
+
+    def stabilize_slots(self, ctx: tuple, slots: list[dict], *, degraded: bool = False) -> list[dict]:
+        """同一商店页签/分类下的 N 帧防抖滞回：鼠标悬停或提示浮层遮住格子时不闪烁。"""
+        return self._hysteresis.update(ctx, slots, degraded=degraded)
 
     def _fingerprint(self, img, layout: ShopLayout) -> np.ndarray | None:
         region = layout.grid_region or (0.20, 0.20, 0.52, 0.72)
@@ -569,10 +561,12 @@ class ShopViewCache:
             return None, None
         meta = (img.shape[1], img.shape[0], origin)
         for i, (m, saved_fp, slots) in enumerate(self._views):
-            if m == meta and float(np.mean(np.abs(saved_fp - fp))) <= self.tol:
-                self._views.append(self._views.pop(i))
-                self.hits += 1
-                return fp, [dict(s) for s in slots]
+            if m == meta:
+                diff = np.abs(saved_fp - fp)
+                if float(np.mean(diff)) <= self.tol and float(np.percentile(diff, 99)) <= 18.0:
+                    self._views.append(self._views.pop(i))
+                    self.hits += 1
+                    return fp, [dict(s) for s in slots]
         self.misses += 1
         return fp, None
 
@@ -584,33 +578,134 @@ class ShopViewCache:
         if len(self._views) > self.max_views:
             self._views.pop(0)
 
-    def lookup_owned(self, img, layout: ShopLayout) -> tuple[np.ndarray | None, list[str] | None]:
+    def lookup_owned(
+        self,
+        img,
+        layout: ShopLayout,
+        *,
+        frame_size: tuple[int, int] | None = None,
+        crop_origin: tuple[int, int] = (0, 0),
+    ) -> tuple[np.ndarray | None, list[str] | None, dict | None]:
         if not layout.inventory_boxes:
-            return None, None
+            return None, None, None
         xs = [b[0] for b in layout.inventory_boxes] + [b[2] for b in layout.inventory_boxes]
         ys = [b[1] for b in layout.inventory_boxes] + [b[3] for b in layout.inventory_boxes]
-        thumb = _view_thumb(
-            img,
-            (min(xs), min(ys), max(xs), max(ys)),
-            (36, 24),
-            anchor="bottom",
-            hud_scale=self.hud_scale,
-        )
+        bbox = (min(xs), min(ys), max(xs), max(ys))
+        if frame_size is not None:
+            fw, fh = frame_size
+            x0, y0, x1, y1 = resolve_box(bbox, fw, fh, anchor="bottom", hud_scale=self.hud_scale)
+            ox, oy = crop_origin
+            ih, iw = img.shape[:2]
+            cx0, cy0 = max(0, x0 - ox), max(0, y0 - oy)
+            cx1, cy1 = min(iw, x1 - ox), min(ih, y1 - oy)
+            crop = img[cy0:cy1, cx0:cx1]
+            thumb = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (36, 24), interpolation=cv2.INTER_AREA) if crop.size else None
+            key = (fw, fh, round(self.hud_scale, 3))
+        else:
+            thumb = _view_thumb(img, bbox, (36, 24), anchor="bottom", hud_scale=self.hud_scale)
+            key = (img.shape[1], img.shape[0], round(self.hud_scale, 3))
         if thumb is None:
-            return None, None
+            return None, None, None
         fp = thumb.ravel().astype(np.int16)
-        key = (img.shape[1], img.shape[0], round(self.hud_scale, 3))
         if self._inv_key == key and self._inv_thumb is not None and self._inv_owned is not None:
             if float(np.mean(np.abs(self._inv_thumb - fp))) <= self.tol:
-                return fp, list(self._inv_owned)
-        return fp, None
+                return fp, list(self._inv_owned), (dict(self._inv_meta) if self._inv_meta else None)
+        return fp, None, None
 
-    def store_owned(self, img, fp: np.ndarray | None, owned: list[str]) -> None:
+    def store_owned(
+        self,
+        img,
+        fp: np.ndarray | None,
+        owned: list[str],
+        meta: dict | None = None,
+        *,
+        frame_size: tuple[int, int] | None = None,
+    ) -> None:
         if fp is None:
             return
-        self._inv_key = (img.shape[1], img.shape[0], round(self.hud_scale, 3))
+        fw, fh = frame_size if frame_size is not None else (img.shape[1], img.shape[0])
+        self._inv_key = (fw, fh, round(self.hud_scale, 3))
         self._inv_thumb = fp
         self._inv_owned = list(owned)
+        self._inv_meta = dict(meta) if meta is not None else None
+
+
+def inventory_strip_rect(
+    w: int,
+    h: int,
+    origin: tuple[int, int] = (0, 0),
+    layout: ShopLayout = DEFAULT_LAYOUT,
+) -> tuple[int, int, int, int]:
+    """返回覆盖 0.55–1.0 全档位 HUD 缩放的底部 6 格装备栏最小屏幕矩形 (x0, y0, x1, y1)。"""
+    if not layout.inventory_boxes or w <= 0 or h <= 0:
+        return (origin[0], origin[1], origin[0], origin[1])
+    x0s, y0s, x1s, y1s = [], [], [], []
+    for scale in (HUD_SCALE_CANDIDATES[0], HUD_SCALE_CANDIDATES[-1]):
+        for rel in layout.inventory_boxes:
+            bx0, by0, bx1, by1 = resolve_box(rel, w, h, anchor="bottom", hud_scale=scale)
+            x0s.append(bx0)
+            y0s.append(by0)
+            x1s.append(bx1)
+            y1s.append(by1)
+    pad = max(4, int(round(4 * ui_scale(w, h))))
+    ox, oy = origin
+    lx0 = max(0, min(x0s) - pad)
+    ly0 = max(0, min(y0s) - pad)
+    lx1 = min(w, max(x1s) + pad)
+    ly1 = min(h, max(y1s) + pad)
+    return (lx0 + ox, ly0 + oy, lx1 + ox, ly1 + oy)
+
+
+def _crop_inventory_box(
+    img,
+    rel: tuple[float, float, float, float],
+    hud_scale: float,
+    *,
+    frame_size: tuple[int, int] | None = None,
+    crop_origin: tuple[int, int] = (0, 0),
+):
+    if frame_size is None:
+        return _crop(img, rel, anchor="bottom", hud_scale=hud_scale)
+    fw, fh = frame_size
+    x0, y0, x1, y1 = resolve_box(rel, fw, fh, anchor="bottom", hud_scale=hud_scale)
+    ox, oy = crop_origin
+    ih, iw = img.shape[:2]
+    cx0, cy0 = max(0, x0 - ox), max(0, y0 - oy)
+    cx1, cy1 = min(iw, x1 - ox), min(ih, y1 - oy)
+    return img[cy0:cy1, cx0:cx1]
+
+
+def _match_inventory_detail(
+    img,
+    bank: ItemIconBank,
+    inventory_boxes: tuple[tuple[float, float, float, float], ...],
+    hud_scale: float,
+    memo=None,
+    *,
+    frame_size: tuple[int, int] | None = None,
+    crop_origin: tuple[int, int] = (0, 0),
+) -> tuple[list[str], list[float], list[int]]:
+    inv_crops = [
+        _crop_inventory_box(img, rel, hud_scale, frame_size=frame_size, crop_origin=crop_origin)
+        for rel in inventory_boxes
+    ]
+    inv_matches = (
+        [memo(("shop_inv", round(hud_scale, 2), idx), c, bank.classify, lambda m: m.sure) for idx, c in enumerate(inv_crops)]
+        if memo is not None else bank.classify_batch(inv_crops)
+    )
+    owned: list[str] = []
+    scores: list[float] = []
+    missing_slots: list[int] = []
+    seen_owned: set[str] = set()
+    for idx, m in enumerate(inv_matches):
+        if m.sure:
+            if m.item_id not in seen_owned:
+                seen_owned.add(m.item_id)
+                owned.append(m.item_id)
+                scores.append(round(float(m.score), 3))
+        else:
+            missing_slots.append(idx)
+    return owned, scores, missing_slots
 
 
 def _match_inventory_at_scale(
@@ -620,18 +715,95 @@ def _match_inventory_at_scale(
     hud_scale: float,
     memo=None,
 ) -> list[str]:
-    inv_crops = [_crop(img, rel, anchor="bottom", hud_scale=hud_scale) for rel in inventory_boxes]
-    inv_matches = (
-        [memo(("shop_inv", round(hud_scale, 2), idx), c, bank.classify, lambda m: m.sure) for idx, c in enumerate(inv_crops)]
-        if memo is not None else bank.classify_batch(inv_crops)
-    )
-    owned: list[str] = []
-    seen_owned: set[str] = set()
-    for m in inv_matches:
-        if m.sure and m.item_id not in seen_owned:
-            seen_owned.add(m.item_id)
-            owned.append(m.item_id)
+    owned, _scores, _missing = _match_inventory_detail(img, bank, inventory_boxes, hud_scale, memo=memo)
     return owned
+
+
+def read_inventory(
+    img,
+    bank: ItemIconBank,
+    *,
+    layout: ShopLayout = DEFAULT_LAYOUT,
+    memo=None,
+    view_cache: ShopViewCache | None = None,
+    hud_scale: float | None = None,
+    frame_size: tuple[int, int] | None = None,
+    crop_origin: tuple[int, int] = (0, 0),
+) -> dict:
+    """独立识别屏幕底部 6 格已购装备栏（支持全帧或底部局部条带截图，与商店是否打开无关）。"""
+    t0 = time.perf_counter()
+    if img is None or getattr(img, "size", 0) == 0 or not len(bank) or not layout.inventory_boxes:
+        return {
+            "items": [],
+            "scores": [],
+            "missing_slots": list(range(len(layout.inventory_boxes) or 6)),
+            "confidence": 0.0,
+            "hud_scale": round(float(hud_scale or 1.0), 2),
+            "timing_ms": 0.0,
+        }
+    inv_fp = None
+    owned: list[str] | None = None
+    inv_meta: dict | None = None
+    active_hud_scale = hud_scale if hud_scale is not None else (view_cache.hud_scale if view_cache is not None else 1.0)
+    if view_cache is not None and hud_scale is None:
+        inv_fp, owned, inv_meta = view_cache.lookup_owned(img, layout, frame_size=frame_size, crop_origin=crop_origin)
+    if owned is None:
+        owned, scores, missing_slots = _match_inventory_detail(
+            img,
+            bank,
+            layout.inventory_boxes,
+            active_hud_scale,
+            memo=memo,
+            frame_size=frame_size,
+            crop_origin=crop_origin,
+        )
+        # 多档 HUD 缩放自校准：若默认 1.0 未扫到已购装备且本局尚未锁定缩放档位，单批补探 0.85/0.70/0.55
+        if (
+            not owned
+            and hud_scale is None
+            and layout.inventory_boxes
+            and (view_cache is None or not view_cache.hud_scale_locked)
+        ):
+            for cand in HUD_SCALE_CANDIDATES:
+                if abs(cand - active_hud_scale) < 0.02:
+                    continue
+                alt, alt_scores, alt_missing = _match_inventory_detail(
+                    img,
+                    bank,
+                    layout.inventory_boxes,
+                    cand,
+                    memo=memo,
+                    frame_size=frame_size,
+                    crop_origin=crop_origin,
+                )
+                if alt:
+                    owned, scores, missing_slots = alt, alt_scores, alt_missing
+                    active_hud_scale = cand
+                    if view_cache is not None:
+                        view_cache.hud_scale = cand
+                        view_cache.hud_scale_locked = True
+                        inv_fp, _, _ = view_cache.lookup_owned(img, layout, frame_size=frame_size, crop_origin=crop_origin)
+                    log.info("底部装备栏 HUD 缩放自校准：%.2f（命中 %d 件）", cand, len(alt))
+                    break
+        elif owned and view_cache is not None and not view_cache.hud_scale_locked:
+            view_cache.hud_scale_locked = True
+        conf = round(sum(scores) / len(scores), 3) if scores else 0.0
+        inv_meta = {"scores": scores, "missing_slots": missing_slots, "confidence": conf}
+        if view_cache is not None and hud_scale is None:
+            view_cache.store_owned(img, inv_fp, owned, inv_meta, frame_size=frame_size)
+    else:
+        scores = list((inv_meta or {}).get("scores") or ())
+        missing_slots = list((inv_meta or {}).get("missing_slots") or list(range(len(owned), len(layout.inventory_boxes))))
+        conf = float((inv_meta or {}).get("confidence") or (1.0 if owned else 0.0))
+
+    return {
+        "items": owned,
+        "scores": scores,
+        "missing_slots": missing_slots,
+        "confidence": conf,
+        "hud_scale": round(active_hud_scale, 2),
+        "timing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
 
 
 def read_shop(
@@ -646,15 +818,20 @@ def read_shop(
     min_slots_without_anchor: int = 4,
     hud_scale: float | None = None,
 ) -> dict:
-    """截取游戏客户区 → {"open": bool, "slots": [...], "owned_items": [...], "timing_ms": {...}}。
+    """截取游戏客户区 → {"open": bool, "quality": str, "slots": [...], "owned_items": [...], "timing_ms": {...}}。
 
-    slots 每项：{"slot": int, "item_id": str, "score": float, "box": (x0, y0, x1, y1)}（屏幕物理像素坐标）。
+    状态三分：
+    - quality="closed"：顶栏门控/锚点未命中，商店确认关闭；
+    - quality="degraded"：顶栏命中但当前帧格子不足，通过滞回器保留上一帧稳定装备格；超过容错窗口后才清空；
+    - quality="ok"：正常识别。
     """
     t0 = time.perf_counter()
     if img is None or getattr(img, "size", 0) == 0 or not len(bank):
-        return {"open": False, "slots": [], "owned_items": []}
+        return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
     if not is_shop_open(img, anchor_reader, layout):
-        return {"open": False, "slots": [], "owned_items": []}
+        if view_cache is not None:
+            view_cache.clear_live()
+        return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
     t_gate = time.perf_counter()
 
     h, w = img.shape[:2]
@@ -716,55 +893,54 @@ def read_shop(
                 tc0 = time.perf_counter()
                 slots = _scan_boxes(layout.grid_boxes, "shop_grid", anchor="center")
                 t_cls_ms += (time.perf_counter() - tc0) * 1000.0
-        if view_cache is not None and slots:
+        if view_cache is not None and slots and (anchor_reader is not None or len(slots) >= min_slots_without_anchor):
             view_cache.store_slots(img, origin, view_fp, slots)
     else:
         # 命中缓存时也快速识别是否处于「推荐」页
         if layout.recommended_boxes and any(((s["box"][2] - s["box"][0]) / max(0.25, ui_scale(w, h))) >= 60 for s in slots):
             shop_tab = "recommended"
 
-    if anchor_reader is None and len(slots) < min_slots_without_anchor:
-        if view_cache is not None:
-            view_cache.clear_live()
-        return {"open": False, "slots": [], "owned_items": []}
+    raw_count = len(slots)
+    raw_degraded = (
+        raw_count < min_slots_without_anchor
+        if anchor_reader is None
+        else raw_count < min(2, min_slots_without_anchor)
+    )
 
     active_cat, active_cat_idx = (None, None) if shop_tab == "recommended" else detect_active_category(img, layout)
-    if view_cache is not None and slots:
-        # 同页签+同分类下启用 2 帧防闪烁滞回，鼠标悬停/提示浮层遮挡单个底部图标时不闪烁
-        slots = view_cache.stabilize_slots((w, h, origin, shop_tab, active_cat), slots)
+    if view_cache is not None and (slots or view_cache.has_live_slots):
+        # 格子数阈值判断前先过滞回器：单帧遮挡/低质量帧沿用上一帧稳定装备格与页签上下文，不闪烁
+        slots = view_cache.stabilize_slots((w, h, origin, shop_tab, active_cat), slots, degraded=raw_degraded)
+        if raw_degraded and view_cache.live_ctx is not None:
+            shop_tab = view_cache.live_ctx[3]
+            active_cat = view_cache.live_ctx[4]
+            active_cat_idx = CATEGORY_INDEX.get(active_cat) if active_cat else None
 
-    t_inv0 = time.perf_counter()
-    inv_fp = None
-    owned: list[str] | None = None
-    active_hud_scale = hud_scale if hud_scale is not None else (view_cache.hud_scale if view_cache is not None else 1.0)
-    if view_cache is not None and hud_scale is None:
-        inv_fp, owned = view_cache.lookup_owned(img, layout)
-    if owned is None:
-        owned = _match_inventory_at_scale(img, bank, layout.inventory_boxes, active_hud_scale, memo=memo)
-        # 多档 HUD 缩放自校准：若默认 1.0 未扫到已购装备且本局尚未锁定缩放档位，单批补探 0.85/0.70/0.55
-        if (
-            not owned
-            and hud_scale is None
-            and layout.inventory_boxes
-            and (view_cache is None or not view_cache.hud_scale_locked)
-        ):
-            for cand in HUD_SCALE_CANDIDATES:
-                if abs(cand - active_hud_scale) < 0.02:
-                    continue
-                alt = _match_inventory_at_scale(img, bank, layout.inventory_boxes, cand, memo=memo)
-                if alt:
-                    owned = alt
-                    active_hud_scale = cand
-                    if view_cache is not None:
-                        view_cache.hud_scale = cand
-                        view_cache.hud_scale_locked = True
-                        inv_fp, _ = view_cache.lookup_owned(img, layout)
-                    log.info("底部装备栏 HUD 缩放自校准：%.2f（命中 %d 件）", cand, len(alt))
-                    break
-        elif owned and view_cache is not None and not view_cache.hud_scale_locked:
-            view_cache.hud_scale_locked = True
-        if view_cache is not None and hud_scale is None:
-            view_cache.store_owned(img, inv_fp, owned)
+    over_degraded_window = bool(
+        raw_degraded and view_cache is not None and view_cache.degraded_streak > view_cache.hold_misses
+    )
+    if anchor_reader is None and (len(slots) < min_slots_without_anchor or over_degraded_window):
+        if view_cache is not None:
+            view_cache.clear_live()
+        return {"open": False, "quality": "degraded", "slots": [], "owned_items": []}
+
+    if anchor_reader is not None and over_degraded_window:
+        if view_cache is not None:
+            view_cache.clear_live()
+        slots = []
+
+    quality = "degraded" if raw_degraded else "ok"
+
+    inv = read_inventory(
+        img,
+        bank,
+        layout=layout,
+        memo=memo,
+        view_cache=view_cache,
+        hud_scale=hud_scale,
+    )
+    owned = inv["items"]
+    active_hud_scale = inv["hud_scale"]
 
     t_end = time.perf_counter()
     cat_px = (
@@ -782,8 +958,15 @@ def read_shop(
     )
     return {
         "open": True,
+        "quality": quality,
+        "stable": quality == "ok",
         "slots": slots,
         "owned_items": owned,
+        "inventory_meta": {
+            "scores": inv["scores"],
+            "missing_slots": inv["missing_slots"],
+            "confidence": inv["confidence"],
+        },
         "shop_tab": shop_tab,
         "active_category": active_cat,
         "active_category_idx": active_cat_idx,
@@ -795,7 +978,7 @@ def read_shop(
             "gate": round((t_gate - t0) * 1000.0, 2),
             "grid": round(t_grid_ms, 2),
             "classify": round(t_cls_ms, 2),
-            "inv": round((t_end - t_inv0) * 1000.0, 2),
+            "inv": inv["timing_ms"],
             "total": round((t_end - t0) * 1000.0, 2),
         },
     }

@@ -26,6 +26,7 @@ from .data.store import DataStore
 from .panel import hero_panel
 from .vision import window as win
 from .vision.matcher import NameMatcher, normalize
+from .vision.protocol import EnemyRosterState, InventoryTracker, empty_inventory_state
 
 log = logging.getLogger(__name__)
 # 没在选海克斯时标题条多久读一次，按这台电脑每次认字实际花的 CPU 时间自动定（1.1.7 起代替设置页的「识别频率」）：
@@ -34,6 +35,8 @@ log = logging.getLogger(__name__)
 # 9800X3D 实测每次约 51 毫秒 → 约 0.3 秒，和以前一样；慢 3 倍的电脑约 0.75 秒。
 AUTO_IDLE_MAX_MS = 1200
 PRIORITY_CN = {"normal": "正常", "below_normal": "低于正常", "lowest": "最低一档"}
+TEAMMATE_BACKOFF_BASE_S = 15.0
+TEAMMATE_BACKOFF_MAX_S = 300.0
 
 
 _AUG_ALIASES: dict[str, list[str]] | None = None
@@ -144,9 +147,13 @@ class Engine:
         self._item_bank_lock = threading.Lock()
         self._teammate_tracker = None  # 选人聊天框队友 ID 多帧缓存（模块 E1）
         self._teammate_notebook = teammate_profile.TeammateNotebook(self.home / "data" / "teammates_notes.json")
+        self._match_session_id = 1
         self._teammate_fetching: set[str] = set()
+        self._teammate_failures: dict[str, dict] = {}
         self._loading_tracker = None   # 加载界面敌方 5 人追踪器（模块 C）
         self._scoreboard_tracker = None  # 局内 Tab 记分板跨帧增量追踪器（模块 C2）
+        self._inventory_tracker = InventoryTracker()  # 底部 6 格已购装备独立追踪器（与商店开关解耦）
+        self._enemy_roster = EnemyRosterState()  # 敌方 5 槽位来源优先级状态机（手动 > 加载页 > 记分板）
         self._shop_memo = None         # 局内商店格子静止缓存（模块 B）
         self._last_aux_scan = 0.0
         from .data.icons import IconCache
@@ -167,6 +174,7 @@ class Engine:
             "champ_select": None,  # {"bench": [...], "team": [...], "teammates"?: [...]}，每项带胜率和排名
             "enemies": None,       # 模块 C/C2：敌方 5 人、定位画像与记分板动态威胁
             "scoreboard": None,    # 模块 C2：Tab 记分板跨帧聚合快照（双方头像/装备/敌方 KDA）
+            "inventory": empty_inventory_state(),  # 模块 B：底部 6 格已购装备持久化状态（关店不丢失）
             "shop": None,          # 模块 B：商店打开时的装备框选状态
             "picked_augments": [], # 模块 D 预留：已选海克斯 ID 列表
         }
@@ -288,14 +296,95 @@ class Engine:
         self.state["vision"]["calibrated"] = False
         self._rescan.set()
 
-    def set_enemies(self, hero_ids: list[str] | None, source: str = "manual", *, scoreboard: dict | None = None) -> dict | None:
-        """设置当前对局敌方阵容（最多 5 人，可叠加记分板实时 KDA/出装），触发规则式出装重算。"""
+    def _inventory_tracker_obj(self) -> InventoryTracker:
+        tr = getattr(self, "_inventory_tracker", None)
+        if tr is None:
+            tr = InventoryTracker()
+            self._inventory_tracker = tr
+        return tr
+
+    def _enemy_roster_obj(self) -> EnemyRosterState:
+        roster = getattr(self, "_enemy_roster", None)
+        if roster is None:
+            roster = EnemyRosterState()
+            self._enemy_roster = roster
+        return roster
+
+    def set_enemies(
+        self,
+        hero_ids: list[str] | None,
+        source: str = "manual",
+        *,
+        scoreboard: dict | None = None,
+        slot_entries: list[dict] | None = None,
+        require_scoreboard_confirm: bool = False,
+    ) -> dict | None:
+        """按来源优先级（手动 > 加载页 > 记分板）设置/合并敌方阵容，触发规则式出装重算。"""
+        roster = self._enemy_roster_obj()
         with getattr(self.store, "_lock", nullcontext()):
-            profile = item_rules.enemy_profile(self.store, hero_ids, source=source, scoreboard=scoreboard) if hero_ids else None
+            if source == "manual":
+                resolved: list[str] = []
+                for raw in hero_ids or ():
+                    if not raw:
+                        continue
+                    hid = self.store.resolve_hero(raw) if hasattr(self.store, "resolve_hero") else str(raw)
+                    if hid:
+                        resolved.append(str(hid))
+                entries = roster.apply_manual(resolved)
+                allowed = True
+            else:
+                raw_entries: list[dict] = []
+                if slot_entries is not None:
+                    for idx, item in enumerate(slot_entries):
+                        if not isinstance(item, dict) or not item.get("hero_id"):
+                            continue
+                        hid = self.store.resolve_hero(item["hero_id"]) if hasattr(self.store, "resolve_hero") else str(item["hero_id"])
+                        if not hid:
+                            continue
+                        raw_entries.append({
+                            **item,
+                            "slot": int(item.get("slot", idx)),
+                            "hero_id": str(hid),
+                        })
+                else:
+                    for idx, raw in enumerate(hero_ids or ()):
+                        if not raw:
+                            continue
+                        hid = self.store.resolve_hero(raw) if hasattr(self.store, "resolve_hero") else str(raw)
+                        if not hid:
+                            continue
+                        raw_entries.append({
+                            "slot": idx,
+                            "hero_id": str(hid),
+                            "confidence": 0.9,
+                            "source": source,
+                        })
+                entries, allowed = roster.merge_entries(
+                    raw_entries,
+                    source=source,
+                    require_scoreboard_confirm=require_scoreboard_confirm,
+                )
+
+            if not entries:
+                profile = None
+            elif not allowed and scoreboard is None:
+                return self.state.get("enemies")
+            else:
+                sb_obj = scoreboard if scoreboard is not None else self.state.get("scoreboard")
+                primary_src = roster.primary_source() or source
+                profile = item_rules.enemy_profile(
+                    self.store,
+                    [e["hero_id"] for e in entries],
+                    source=primary_src,
+                    scoreboard=sb_obj,
+                    slot_entries=entries,
+                    confirmed=True,
+                )
         with self._lock:
-            self.state["enemies"] = profile
-            self._panel_cache = (None, None)
-        return profile
+            if source == "manual" or profile is not None:
+                self.state["enemies"] = profile
+                self._panel_cache = (None, None)
+        return self.state.get("enemies")
 
     def _ensure_hero_bank(self):
         """确保离线英雄头像库就绪（对局中直接启动时也可立即识别 Tab 记分板 10 人头像）。"""
@@ -356,19 +445,23 @@ class Engine:
             return None
         with self._lock:
             self.state["scoreboard"] = snap
-        enemy_ids = snap.get("enemy_ids") or []
-        if enemy_ids:
-            self.set_enemies(enemy_ids, source="scoreboard_ocr", scoreboard=snap)
+        enemy_rows = snap.get("enemies") or []
+        if any(isinstance(r, dict) and r.get("hero_id") for r in enemy_rows):
+            self.set_enemies(
+                None,
+                source="scoreboard_ocr",
+                scoreboard=snap,
+                slot_entries=enemy_rows,
+                require_scoreboard_confirm=True,
+            )
         return snap
 
     def rescan_teammates(self) -> None:
-        """清除选人阶段已缓存的队友 ID，下一轮选人扫描时重新读取聊天框。"""
+        """清除选人阶段已缓存的队友视觉结果并重新扫描；保留本局 session 去重集，绝不重复累计同队次数。"""
         with self._lock:
             self._teammates_cache = None
             if getattr(self, "_teammate_tracker", None) is not None:
                 self._teammate_tracker.reset()
-            if getattr(self, "_teammate_notebook", None) is not None:
-                self._teammate_notebook.new_session()
             cs = self.state.get("champ_select")
             if isinstance(cs, dict) and "teammates" in cs:
                 cs = {**cs, "teammates": [], "teammates_status": "scanning"}
@@ -424,8 +517,8 @@ class Engine:
                     }
         return norm
 
-    def _schedule_teammate_summaries(self, mates: list[dict], *, force: bool = False) -> bool:
-        """仅当显式配置外部战绩端点时，异步拉取未缓存队友的近期战绩摘要（默认关闭，不上传 ID）。"""
+    def _schedule_teammate_summaries(self, mates: list[dict], *, force: bool = False, now: float | None = None) -> bool:
+        """仅当显式配置外部战绩端点时，异步拉取未缓存队友的近期战绩摘要（带失败指数退避；force=True 绕过退避）。"""
         endpoint = teammate_profile.configured_endpoint(getattr(self, "settings", None))
         if not endpoint:
             return False
@@ -435,14 +528,23 @@ class Engine:
         if fetching is None:
             fetching = set()
             self._teammate_fetching = fetching
+        failures = getattr(self, "_teammate_failures", None)
+        if failures is None:
+            failures = {}
+            self._teammate_failures = failures
+        cur_now = time.monotonic() if now is None else float(now)
         pending: list[str] = []
         with self._lock:
             for m in mates:
                 rid = teammate_profile.normalize_id(m.get("raw_name") or "")
                 if not rid or rid in fetching:
                     continue
-                if not force and nb.get_cached_summary(rid) is not None:
-                    continue
+                if not force:
+                    if nb.get_cached_summary(rid) is not None:
+                        continue
+                    fail = failures.get(rid)
+                    if fail and cur_now < float(fail.get("next_retry_at") or 0.0):
+                        continue
                 fetching.add(rid)
                 pending.append(rid)
         if not pending:
@@ -452,10 +554,37 @@ class Engine:
             for rid in pending:
                 if self._stop.is_set():
                     break
+                summary = None
                 try:
                     summary = teammate_profile.fetch_external_summary(rid, endpoint, token=token)
                     if summary is not None:
+                        with self._lock:
+                            failures.pop(rid, None)
                         self.update_teammate_summary(rid, summary)
+                    else:
+                        fail_at = time.monotonic()
+                        with self._lock:
+                            prev = failures.get(rid) or {}
+                            retries = int(prev.get("retries") or 0) + 1
+                            backoff = min(TEAMMATE_BACKOFF_MAX_S, TEAMMATE_BACKOFF_BASE_S * (2 ** (retries - 1)))
+                            failures[rid] = {
+                                "failed_at": fail_at,
+                                "retries": retries,
+                                "backoff_s": backoff,
+                                "next_retry_at": fail_at + backoff,
+                            }
+                except Exception:
+                    fail_at = time.monotonic()
+                    with self._lock:
+                        prev = failures.get(rid) or {}
+                        retries = int(prev.get("retries") or 0) + 1
+                        backoff = min(TEAMMATE_BACKOFF_MAX_S, TEAMMATE_BACKOFF_BASE_S * (2 ** (retries - 1)))
+                        failures[rid] = {
+                            "failed_at": fail_at,
+                            "retries": retries,
+                            "backoff_s": backoff,
+                            "next_retry_at": fail_at + backoff,
+                        }
                 finally:
                     with self._lock:
                         fetching.discard(rid)
@@ -490,17 +619,20 @@ class Engine:
             detect = OCR.get().detect
         mates, status = tm_mod.read_chat(img, detect, tracker=tracker, memo=memo)
         if mates:
-            nb.record_seen([m["raw_name"] for m in mates if m.get("raw_name")])
+            nb.record_seen(
+                [m["raw_name"] for m in mates if m.get("raw_name")],
+                session_id=getattr(self, "_match_session_id", 1),
+            )
             mates = nb.enrich(mates)
             self._schedule_teammate_summaries(mates)
         return mates, status
 
     def scan_loading_enemies(self, img, *, name_reader=None, portrait_boxes=None, name_boxes=None) -> dict | None:
-        """模块 C：加载界面识别敌方 5 名英雄，确认锁定后写入 enemies 并触发规则出装。"""
+        """模块 C：加载界面按物理卡槽 0–4 识别敌方 5 名英雄（头像优先 + 缺失槽位名称 OCR 兜底）。"""
         if not getattr(self.settings, "enemy_rules", True):
             return None
         existing = self.state.get("enemies")
-        if existing:
+        if existing and existing.get("source") == "manual" and len(existing.get("heroes") or ()) >= 5:
             return existing
         from .vision import loading
         tracker = getattr(self, "_loading_tracker", None)
@@ -514,14 +646,51 @@ class Engine:
             kwargs["portrait_boxes"] = portrait_boxes
         if name_boxes is not None:
             kwargs["name_boxes"] = name_boxes
-        found = loading.read_enemies(img, getattr(self, "_icon_bank", None), name_reader=name_reader, **kwargs)
+        reader = self._read_loading_hero_name if name_reader is None else (None if name_reader is False else name_reader)
+        found = loading.read_enemies(img, getattr(self, "_icon_bank", None), name_reader=reader, **kwargs)
         locked = tracker.observe(found)
         if locked:
-            return self.set_enemies(locked, source="loading_ocr")
+            return self.set_enemies(locked, source="loading_ocr", slot_entries=tracker.slot_details)
         return None
 
+    def scan_inventory(
+        self,
+        img,
+        *,
+        layout=None,
+        frame_size: tuple[int, int] | None = None,
+        crop_origin: tuple[int, int] = (0, 0),
+        low_quality: bool = False,
+    ) -> dict | None:
+        """独立扫描底部 6 格装备栏并更新 state['inventory']（与商店是否打开解耦）。"""
+        if not getattr(self.settings, "shop_overlay", True):
+            return None
+        bank = self._ensure_item_bank()
+        if bank is None or not len(bank):
+            return None
+        from .vision import shop as shop_mod
+        if getattr(self, "_shop_view_cache", None) is None:
+            self._shop_view_cache = shop_mod.ShopViewCache()
+        inv = shop_mod.read_inventory(
+            img,
+            bank,
+            layout=layout or shop_mod.DEFAULT_LAYOUT,
+            view_cache=self._shop_view_cache,
+            frame_size=frame_size,
+            crop_origin=crop_origin,
+        )
+        inv_snap = self._inventory_tracker_obj().observe(
+            inv["items"],
+            scores=inv["scores"],
+            missing_slots=inv["missing_slots"],
+            source="hud_inventory",
+            low_quality=low_quality,
+        )
+        self._set(inventory=inv_snap)
+        return inv_snap
+
     def scan_shop(self, img, origin: tuple[int, int] = (0, 0), *, anchor_reader=None, layout=None) -> dict | None:
-        """模块 B：识别局内商店格子与已购装备，并融合单件统计、顺位和规则推荐写入 state['shop']。"""
+        """模块 B：识别局内商店格子与已购装备，并融合单件统计、顺位和规则推荐写入 state['shop'] 与 state['inventory']。"""
         if not getattr(self.settings, "shop_overlay", True):
             self._set(shop=None)
             return None
@@ -545,7 +714,18 @@ class Engine:
             if self.state.get("shop") is not None:
                 self._set(shop=None)
             return None
-        rec = self.shop_recommendations(owned_items=raw.get("owned_items") or [])
+
+        quality = raw.get("quality") or "ok"
+        inv_meta = raw.get("inventory_meta") or {}
+        inv_snap = self._inventory_tracker_obj().observe(
+            raw.get("owned_items") or [],
+            scores=inv_meta.get("scores"),
+            missing_slots=inv_meta.get("missing_slots"),
+            source="hud_inventory",
+            low_quality=(quality == "degraded"),
+        )
+        confirmed_owned = list(inv_snap["confirmed"])
+        rec = self.shop_recommendations(owned_items=confirmed_owned)
         by_id = {str(it["item_id"]): it for it in (rec or {}).get("items", [])}
         next_id = (rec or {}).get("next_recommended_id")
         next_info = (by_id.get(str(next_id)) or {}) if next_id else {}
@@ -556,7 +736,7 @@ class Engine:
         starter_set = set(starter_ids)
         next_components = list((rec or {}).get("next_components") or ())
         comp_by_id = {str(c["item_id"]): c for c in next_components}
-        owned_set = {str(x) for x in (raw.get("owned_items") or ())}
+        owned_set = set(confirmed_owned)
         enriched_slots = []
         visible_ids: set[str] = set()
         for slot in raw["slots"]:
@@ -633,9 +813,11 @@ class Engine:
 
         shop_state = {
             "open": True,
+            "quality": quality,
+            "stable": quality == "ok",
             "hero_id": (rec or {}).get("hero_id") or self.state.get("hero_id"),
             "band_label": (rec or {}).get("band_label", "全体"),
-            "owned_items": raw.get("owned_items") or [],
+            "owned_items": confirmed_owned,
             "next_recommended_id": next_id,
             "build_stage": build_stage,
             "stage_label": stage_label,
@@ -650,92 +832,150 @@ class Engine:
             "hud_scale": raw.get("hud_scale", 1.0),
             "timing_ms": raw.get("timing_ms"),
         }
-        self._set(shop=shop_state)
+        self._set(shop=shop_state, inventory=inv_snap)
         return shop_state
 
     def _aux_ingame_tick(self, rect) -> None:
-        """对局空闲时低频辅助扫描（模块 C 加载页敌方 + 模块 B 商店框选），与海克斯三选一互斥。
+        """对局空闲时低频辅助扫描（仅保留模块 C 加载页敌方识别）。
 
-        商店首帧响应优化：
-        - 关店状态下每 200ms 仅抓取顶栏极小条带（~100KB，<0.5ms）做 SDR/HDR 外观初筛；
-        - 仅在顶栏命中商店面板时才抓全帧并进入 ItemIconBank 扫描，把开店到出框延迟压至 ~200–250ms。
+        商店状态由独立线程 `_shop_loop`（使用 mask=False 原始截屏）唯一负责写入，
+        此处绝不调用 `scan_shop()` 或修改 `state['shop']`，彻底避免遮罩截图导致的双线程闪烁闭环。
         """
         if not hasattr(self, "_lock") or not hasattr(self, "store"):
             return
         now = time.monotonic()
-        shop_open = bool((self.state.get("shop") or {}).get("open"))
+        existing_enemies = self.state.get("enemies")
+        manual_full = bool(
+            existing_enemies
+            and existing_enemies.get("source") == "manual"
+            and len(existing_enemies.get("heroes") or ()) >= 5
+        )
         need_enemies = (
             getattr(self.settings, "enemy_rules", True)
-            and self.state.get("enemies") is None
+            and not manual_full
             and not (getattr(self, "_loading_tracker", None) and self._loading_tracker.done)
             and getattr(self, "_icon_bank", None) is not None
         )
-        need_shop = (
-            getattr(self.settings, "shop_overlay", True)
-            and bool(self.state.get("hero_id"))
-        )
-        if not need_enemies and not need_shop:
+        if not need_enemies:
             return
         speed = getattr(self.settings, "speed_factor", 1.0)
-        interval = (0.20 if (shop_open or need_shop) else 0.60) * speed
-        if need_enemies and not shop_open and not need_shop:
-            interval = 0.60 * speed
+        interval = 0.60 * speed
         if now - getattr(self, "_last_aux_scan", 0.0) < interval:
             return
         self._last_aux_scan = now
         try:
             from .vision import capture
-            from .vision import shop as shop_mod
-
-            # 先用顶栏极小条带 <0.5ms 检测开关状态：
-            # - 关店状态未命中商店外观 → 直接跳过全屏截屏；
-            # - 已开店状态顶栏消失 → 立刻清空 state['shop']，避免关店残影。
-            if need_shop and not need_enemies:
-                ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
-                    shop_mod.DEFAULT_LAYOUT.anchor_box,
-                    rect.width,
-                    rect.height,
-                    (rect.left, rect.top),
-                    anchor="center",
-                )
-                if ax1 > ax0 and ay1 > ay0:
-                    strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0))
-                    if not shop_mod.looks_like_shop_chrome_crop(strip):
-                        if shop_open:
-                            self._set(shop=None)
-                        return
-
-            t_grab0 = time.perf_counter()
             frame = capture.grab(rect)
-            grab_ms = (time.perf_counter() - t_grab0) * 1000.0
             if capture.is_blank(frame):
                 return
-            if need_enemies:
-                self.scan_loading_enemies(frame)
-            if need_shop:
-                res = self.scan_shop(frame, (rect.left, rect.top))
-                if not shop_open and res and res.get("open"):
-                    timing = res.get("timing_ms") or {}
-                    log.debug(
-                        "商店首帧识别：grab=%.1fms total=%.1fms slots=%d owned=%d stage=%s hud=%.2f",
-                        grab_ms,
-                        float(timing.get("total") or 0.0),
-                        len(res.get("slots") or ()),
-                        len(res.get("owned_items") or ()),
-                        res.get("build_stage"),
-                        float(res.get("hud_scale") or 1.0),
-                    )
+            self.scan_loading_enemies(frame, name_reader=self._read_loading_hero_name)
         except Exception:
-            log.debug("局内辅助识别跳过", exc_info=True)
+            log.debug("局内加载页辅助识别跳过", exc_info=True)
 
-    def _shop_loop(self) -> None:
-        """独立轻量商店 + Tab 记分板监测线程：与海克斯 OCR 解耦，开店期间 80ms 秒判关店，按 Tab 秒扫敌方阵容与动态威胁。"""
+    def _shop_loop_step(
+        self,
+        rect,
+        *,
+        now: float | None = None,
+        last_full_shop: float = 0.0,
+        last_sb_scan: float = 0.0,
+        last_inv_scan: float = 0.0,
+    ) -> tuple[float, float, float]:
+        """执行一轮 `_shop_loop` 扫描（商店顶栏门控 + 全帧商店识别 + 关店低频背包扫描 + Tab 记分板）。"""
         from .vision import capture
         from .vision import scoreboard as sb_mod
         from .vision import shop as shop_mod
 
+        cur_now = time.monotonic() if now is None else float(now)
+        want_shop = getattr(self.settings, "shop_overlay", True) and bool(self.state.get("hero_id"))
+        want_sb = getattr(self.settings, "enemy_rules", True)
+        shop_open = bool((self.state.get("shop") or {}).get("open"))
+        shop_hit = False
+
+        if want_shop:
+            ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
+                shop_mod.DEFAULT_LAYOUT.anchor_box,
+                rect.width,
+                rect.height,
+                (rect.left, rect.top),
+                anchor="center",
+            )
+            if ax1 > ax0 and ay1 > ay0:
+                # 商店与装备图标比对不走 OCR，使用 mask=False 彻底消除浮窗外框导致的自遮挡闪烁闭环
+                strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
+                shop_hit = shop_mod.looks_like_shop_chrome_crop(strip)
+            if not shop_hit:
+                if getattr(self, "_shop_view_cache", None) is not None:
+                    self._shop_view_cache.clear_live()
+                if shop_open:
+                    # 关店只清除 state['shop']，保留 state['inventory'] 持久化已购进度
+                    self._set(shop=None)
+            else:
+                if not shop_open or cur_now - last_full_shop >= 0.24:
+                    t_grab0 = time.perf_counter()
+                    frame = capture.grab(rect, mask=False)
+                    grab_ms = (time.perf_counter() - t_grab0) * 1000.0
+                    if not capture.is_blank(frame):
+                        res = self.scan_shop(frame, (rect.left, rect.top))
+                        last_full_shop = cur_now
+                        last_inv_scan = cur_now
+                        if not shop_open and res and res.get("open"):
+                            timing = res.get("timing_ms") or {}
+                            log.debug(
+                                "商店首帧识别：grab=%.1fms total=%.1fms slots=%d owned=%d stage=%s hud=%.2f quality=%s",
+                                grab_ms,
+                                float(timing.get("total") or 0.0),
+                                len(res.get("slots") or ()),
+                                len(res.get("owned_items") or ()),
+                                res.get("build_stage"),
+                                float(res.get("hud_scale") or 1.0),
+                                res.get("quality"),
+                            )
+
+        # 商店关闭时低频（≥1.2s）只抓底部装备栏极小条带，保持 state['inventory'] 实时
+        if not shop_hit and want_shop and cur_now - last_inv_scan >= 1.2:
+            ix0, iy0, ix1, iy1 = shop_mod.inventory_strip_rect(
+                rect.width,
+                rect.height,
+                (rect.left, rect.top),
+                shop_mod.DEFAULT_LAYOUT,
+            )
+            if ix1 > ix0 and iy1 > iy0:
+                last_inv_scan = cur_now
+                inv_strip = capture.grab(win.Rect(ix0, iy0, ix1 - ix0, iy1 - iy0), mask=False)
+                if not capture.is_blank(inv_strip):
+                    self.scan_inventory(
+                        inv_strip,
+                        frame_size=(rect.width, rect.height),
+                        crop_origin=(ix0 - rect.left, iy0 - rect.top),
+                    )
+
+        # 商店未打开时，轻量检测 Tab / O 记分板顶栏条带（~100KB，<0.5ms）
+        if not shop_hit and want_sb and cur_now - last_sb_scan >= 0.25:
+            sx0, sy0, sx1, sy1 = shop_mod.pixel_box(
+                sb_mod.DEFAULT_LAYOUT.header_box,
+                rect.width,
+                rect.height,
+                (rect.left, rect.top),
+                anchor="center",
+            )
+            if sx1 > sx0 and sy1 > sy0:
+                sb_strip = capture.grab(win.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0), mask=False)
+                if sb_mod.looks_like_scoreboard_chrome_crop(sb_strip):
+                    last_sb_scan = cur_now
+                    frame = capture.grab(rect, mask=False)
+                    if not capture.is_blank(frame):
+                        self.scan_scoreboard(frame, skip_chrome_gate=True)
+
+        return last_full_shop, last_sb_scan, last_inv_scan
+
+    def _shop_loop(self) -> None:
+        """独立轻量商店 + 底部背包 + Tab 记分板监测线程（state['shop'] 的唯一写入线程）。"""
+        from .vision import capture
+
         last_full_shop = 0.0
         last_sb_scan = 0.0
+        last_inv_scan = 0.0
         while not self._stop.is_set():
             if self.state.get("phase") != "ingame":
                 if self.state.get("shop") is not None:
@@ -757,51 +997,13 @@ class Engine:
                     self._set(shop=None)
                 self._stop.wait(0.25)
                 continue
-            shop_open = bool((self.state.get("shop") or {}).get("open"))
             try:
-                shop_hit = False
-                if want_shop:
-                    ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
-                        shop_mod.DEFAULT_LAYOUT.anchor_box,
-                        rect.width,
-                        rect.height,
-                        (rect.left, rect.top),
-                        anchor="center",
-                    )
-                    if ax1 > ax0 and ay1 > ay0:
-                        # 商店与装备图标比对不走 OCR，使用 mask=False 彻底消除浮窗外框导致的自遮挡闪烁闭环
-                        strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
-                        shop_hit = shop_mod.looks_like_shop_chrome_crop(strip)
-                    if not shop_hit:
-                        if getattr(self, "_shop_view_cache", None) is not None:
-                            self._shop_view_cache.clear_live()
-                        if shop_open:
-                            self._set(shop=None)
-                    else:
-                        now = time.monotonic()
-                        if not shop_open or now - last_full_shop >= 0.24:
-                            frame = capture.grab(rect, mask=False)
-                            if not capture.is_blank(frame):
-                                self.scan_shop(frame, (rect.left, rect.top))
-                                last_full_shop = now
-
-                # 商店未打开时，轻量检测 Tab / O 记分板顶栏条带（~100KB，<0.5ms）
-                now = time.monotonic()
-                if not shop_hit and want_sb and now - last_sb_scan >= 0.25:
-                    sx0, sy0, sx1, sy1 = shop_mod.pixel_box(
-                        sb_mod.DEFAULT_LAYOUT.header_box,
-                        rect.width,
-                        rect.height,
-                        (rect.left, rect.top),
-                        anchor="center",
-                    )
-                    if sx1 > sx0 and sy1 > sy0:
-                        sb_strip = capture.grab(win.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0), mask=False)
-                        if sb_mod.looks_like_scoreboard_chrome_crop(sb_strip):
-                            last_sb_scan = now
-                            frame = capture.grab(rect, mask=False)
-                            if not capture.is_blank(frame):
-                                self.scan_scoreboard(frame, skip_chrome_gate=True)
+                last_full_shop, last_sb_scan, last_inv_scan = self._shop_loop_step(
+                    rect,
+                    last_full_shop=last_full_shop,
+                    last_sb_scan=last_sb_scan,
+                    last_inv_scan=last_inv_scan,
+                )
             except Exception:
                 log.debug("商店/记分板监测线程跳过", exc_info=True)
             self._stop.wait(0.08 if (self.state.get("shop") or {}).get("open") else 0.15)
@@ -871,6 +1073,9 @@ class Engine:
                 enemy_obj = enemies
             else:
                 enemy_obj = item_rules.enemy_profile(self.store, enemies, source="manual")
+            if owned_items is None:
+                inv_state = self.state.get("inventory") or {}
+                owned_items = inv_state.get("confirmed") or ()
             owned = {str(x) for x in (owned_items or ())}
             hero_obj = (self.store.heroes or {}).get(hid) or {}
             rules = (
@@ -961,7 +1166,12 @@ class Engine:
             enemies = self.state.get("enemies")
             enemy_rules_on = getattr(self.settings, "enemy_rules", True)
             enemy_key = (
-                tuple(h["hero_id"] for h in enemies.get("heroes") or []) if isinstance(enemies, dict) else (),
+                tuple(
+                    (h["hero_id"], bool(h.get("fed")), h.get("item_bias"))
+                    for h in (enemies.get("heroes") or [])
+                )
+                if isinstance(enemies, dict)
+                else (),
                 enemy_rules_on,
             )
             if (self._panel_cache[0] == hid and self._panel_cache[1]
@@ -1298,6 +1508,23 @@ class Engine:
         txt, sc = OCR.get().recognize(crop)
         return self._hero_by_name(txt) if sc >= 0.6 else None
 
+    def _read_loading_hero_name(self, crop) -> tuple[str, float] | None:
+        """加载页头像匹配失败时的单槽位名称 OCR 兜底：跳过纯色/无文字纹理，返回 (hero_id, confidence)。"""
+        if crop is None or getattr(crop, "size", 0) == 0:
+            return None
+        try:
+            if float(crop.std()) < 8.0:
+                return None
+            from .vision.ocr import OCR
+            txt, sc = OCR.get().recognize(crop)
+            if sc < 0.6:
+                return None
+            hid = self._hero_by_name(txt)
+            return (hid, float(sc)) if hid else None
+        except Exception:
+            log.debug("加载页名称 OCR 兜底跳过", exc_info=True)
+            return None
+
     def _hero_by_name(self, txt: str) -> str | None:
         if not txt:
             return None
@@ -1332,18 +1559,27 @@ class Engine:
             self._panel_cache = (None, None)
             if getattr(self, "_teammate_tracker", None) is not None:
                 self._teammate_tracker.reset()
+            self._match_session_id = getattr(self, "_match_session_id", 1) + 1
             if getattr(self, "_teammate_notebook", None) is not None:
-                self._teammate_notebook.new_session()
+                self._teammate_notebook.new_session(self._match_session_id)
+            if getattr(self, "_teammate_failures", None) is not None:
+                self._teammate_failures.clear()
             if getattr(self, "_loading_tracker", None) is not None:
                 self._loading_tracker.reset()
             if getattr(self, "_scoreboard_tracker", None) is not None:
                 self._scoreboard_tracker.reset()
+            if getattr(self, "_inventory_tracker", None) is not None:
+                self._inventory_tracker.reset()
+            if getattr(self, "_enemy_roster", None) is not None:
+                self._enemy_roster.reset()
             self._shop_memo = None
             if getattr(self, "_shop_view_cache", None) is not None:
                 self._shop_view_cache.reset()
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
                               offer=None, evaluation=None,
-                              enemies=None, scoreboard=None, shop=None, picked_augments=[])
+                              enemies=None, scoreboard=None,
+                              inventory=empty_inventory_state(),
+                              shop=None, picked_augments=[])
 
     def _on_game_end(self) -> None:
         self._clear_selection()

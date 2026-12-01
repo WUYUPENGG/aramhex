@@ -31,6 +31,9 @@ from lolhex import recommend
 
 def create_preview_engine(home: Path) -> Engine:
     settings = Settings(check_data_updates=False)
+    # 预览服务严格隔离：绑定临时配置路径并禁止持久化写盘，绝不污染真实 app_home()/config.json
+    settings._path = Path(home) / "config.json"
+    settings._persist = False
     store = PublicStore(home / "data", check_updates=False)
     eng = Engine(settings, home=home, store=store)
     eng.set_hero("103")

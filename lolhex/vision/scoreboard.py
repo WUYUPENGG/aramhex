@@ -214,9 +214,11 @@ def read_scoreboard(
 
 
 class ScoreboardTracker:
-    """跨帧增量合并 Tab 记分板结果：迷雾 `?` 或单帧 OCR 失败绝不覆盖已确认数据。"""
+    """跨帧增量合并 Tab 记分板结果：迷雾 `?` 或单帧 OCR 失败绝不覆盖已确认数据；
+    同一槽位头像身份变化时先暂存新身份及对应装备/KDA，连续确认后再切换，绝不把新装备/KDA 错配到旧英雄上。"""
 
-    def __init__(self):
+    def __init__(self, identity_confirm_frames: int = 2):
+        self.identity_confirm_frames = max(1, int(identity_confirm_frames))
         self._allies: dict[int, dict] = {}
         self._enemies: dict[int, dict] = {}
         self._frames = 0
@@ -226,28 +228,113 @@ class ScoreboardTracker:
         self._enemies.clear()
         self._frames = 0
 
+    def _init_row(self, row: dict) -> dict:
+        kda = list(row["kda"]) if row.get("kda") is not None else None
+        items = list(row.get("items") or ())
+        hid = row.get("hero_id")
+        return {
+            **row,
+            "items": items,
+            "kda": kda,
+            "identity_confirmed": bool(hid),
+            "items_confirmed": bool(items),
+            "kda_confirmed": kda is not None,
+            "pending_identity": None,
+        }
+
+    def _apply_stats(self, target: dict, items: list[str] | None, kda: list[int] | None, *, replace: bool = False) -> None:
+        if replace:
+            target["items"] = list(items or ())
+            target["items_confirmed"] = bool(target["items"])
+            if kda is not None:
+                k, d, a = kda
+                target["kda"] = [k, d, a]
+                target["kills"], target["deaths"], target["assists"] = k, d, a
+                threat, fed = compute_threat_score(k, d, a, len(target["items"]))
+                target["threat_score"] = threat
+                target["fed"] = fed
+                target["kda_confirmed"] = True
+            else:
+                target["kda"] = None
+                target["kills"] = target["deaths"] = target["assists"] = None
+                target["threat_score"] = 0.0
+                target["fed"] = False
+                target["kda_confirmed"] = False
+            return
+
+        if items:
+            target["items"] = list(items)
+            target["items_confirmed"] = True
+        if kda is not None:
+            k, d, a = kda
+            target["kda"] = [k, d, a]
+            target["kills"], target["deaths"], target["assists"] = k, d, a
+            threat, fed = compute_threat_score(k, d, a, len(target.get("items") or ()))
+            target["threat_score"] = threat
+            target["fed"] = fed
+            target["kda_confirmed"] = True
+
     def _merge_row(self, bucket: dict[int, dict], row: dict) -> None:
         slot = int(row.get("slot", 0))
         prev = bucket.get(slot)
         if prev is None:
-            bucket[slot] = dict(row)
+            bucket[slot] = self._init_row(row)
             return
+
         merged = dict(prev)
-        # 英雄 ID：高分或首次补全才更新，不因战争迷雾 None 被抹掉
-        if row.get("hero_id") and (not prev.get("hero_id") or float(row.get("hero_score") or 0.0) >= float(prev.get("hero_score") or 0.0)):
-            merged["hero_id"] = row["hero_id"]
-            merged["hero_score"] = row.get("hero_score", 0.0)
-        # 装备：有识别到非空列表时更新（出装会随合成替换）
-        if row.get("items"):
-            merged["items"] = list(row["items"])
-        # KDA：只要本帧解析出有效三元组就更新，解析失败保留上一帧
-        if row.get("kda") is not None:
-            k, d, a = row["kda"]
-            merged["kda"] = [k, d, a]
-            merged["kills"], merged["deaths"], merged["assists"] = k, d, a
-            threat, fed = compute_threat_score(k, d, a, len(merged.get("items") or ()))
-            merged["threat_score"] = threat
-            merged["fed"] = fed
+        prev_hid = prev.get("hero_id")
+        prev_score = float(prev.get("hero_score") or 0.0)
+        row_hid = row.get("hero_id")
+        row_score = float(row.get("hero_score") or 0.0)
+        row_items = list(row.get("items") or ())
+        row_kda = list(row["kda"]) if row.get("kda") is not None else None
+
+        # 情况 1：本帧迷雾缺头像，或同英雄，或旧槽位尚无英雄（首次现身）
+        if not row_hid or not prev_hid or row_hid == prev_hid:
+            if row_hid and (not prev_hid or row_score >= prev_score):
+                merged["hero_id"] = row_hid
+                merged["hero_score"] = row_score
+                merged["identity_confirmed"] = True
+            if row_hid == prev_hid:
+                merged["pending_identity"] = None
+            self._apply_stats(merged, row_items, row_kda, replace=False)
+            bucket[slot] = merged
+            return
+
+        # 情况 2：槽位出现不同英雄 ID —— 绝不把本帧装备和 KDA 直接合并到旧英雄上
+        if row_score <= prev_score:
+            # 置信度未超过已确认头像：保持旧英雄与旧装备/KDA 不变，仅忽略低分冲突帧
+            bucket[slot] = merged
+            return
+
+        pending = prev.get("pending_identity")
+        if isinstance(pending, dict) and pending.get("hero_id") == row_hid:
+            frames = int(pending.get("frames") or 1) + 1
+            best_score = max(float(pending.get("hero_score") or 0.0), row_score)
+            cand_items = row_items or list(pending.get("items") or ())
+            cand_kda = row_kda if row_kda is not None else pending.get("kda")
+        else:
+            frames = 1
+            best_score = row_score
+            cand_items = row_items
+            cand_kda = row_kda
+
+        if frames >= self.identity_confirm_frames:
+            # 连续确认新身份：整体切换身份，并用新身份专属的装备/KDA 替换（绝不混入旧英雄数据）
+            merged["hero_id"] = row_hid
+            merged["hero_score"] = best_score
+            merged["identity_confirmed"] = True
+            merged["pending_identity"] = None
+            self._apply_stats(merged, cand_items, cand_kda, replace=True)
+        else:
+            # 尚未确认：旧英雄及其已确认装备/KDA 保持不变，新身份数据暂存在 pending_identity
+            merged["pending_identity"] = {
+                "hero_id": row_hid,
+                "hero_score": best_score,
+                "items": cand_items,
+                "kda": list(cand_kda) if cand_kda is not None else None,
+                "frames": frames,
+            }
         bucket[slot] = merged
 
     def observe(self, raw: dict) -> dict | None:

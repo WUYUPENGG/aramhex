@@ -256,6 +256,7 @@ class TeammateNotebook:
         self._lock = threading.RLock()
         self._records: dict[str, dict] = {}
         self._summary_cache: dict[str, tuple[float, dict]] = {}
+        self._session_id: int | str = 1
         self._session_seen: set[str] = set()
         self._load()
 
@@ -281,15 +282,30 @@ class TeammateNotebook:
         except OSError:
             log.debug("保存队友备注库失败", exc_info=True)
 
-    def new_session(self) -> None:
-        """新开一把选人时重置本局去重集，允许同一队友跨局累计同队次数。"""
-        with self._lock:
-            self._session_seen.clear()
+    @property
+    def session_id(self) -> int | str:
+        return self._session_id
 
-    def record_seen(self, names: list[str]) -> None:
+    def new_session(self, session_id: int | str | None = None) -> int | str:
+        """新开一把选人时切换对局 session ID 并重置本局去重集；传入相同 session_id 不清空去重集。"""
+        with self._lock:
+            if session_id is None:
+                nxt = (self._session_id + 1) if isinstance(self._session_id, int) else 1
+                self._session_id = nxt
+                self._session_seen.clear()
+                return self._session_id
+            if session_id != self._session_id:
+                self._session_id = session_id
+                self._session_seen.clear()
+            return self._session_id
+
+    def record_seen(self, names: list[str], *, session_id: int | str | None = None) -> None:
         today = date.today().isoformat()
         changed = False
         with self._lock:
+            if session_id is not None and session_id != self._session_id:
+                self._session_id = session_id
+                self._session_seen.clear()
             for raw in names:
                 key = normalize_id(raw)
                 if not key or key in self._session_seen:

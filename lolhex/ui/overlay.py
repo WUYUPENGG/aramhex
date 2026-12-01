@@ -1668,7 +1668,8 @@ class ControlPanel(QWidget):
             sk = buildview.skills_line(d, show_win)
             if sk:
                 parts.append(sk)
-            owned_live = (snap.get("shop") or {}).get("owned_items") or []
+            inv_confirmed = (snap.get("inventory") or {}).get("confirmed")
+            owned_live = list(inv_confirmed) if inv_confirmed else list((snap.get("shop") or {}).get("owned_items") or ())
             rec = self.engine.shop_recommendations(hid, owned_items=owned_live) if hasattr(self.engine, "shop_recommendations") else None
             if rec:
                 st_lbl = rec.get("stage_label") or ""

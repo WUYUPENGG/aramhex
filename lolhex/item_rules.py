@@ -55,9 +55,11 @@ def enemy_profile(
     source: str = "manual",
     *,
     scoreboard: dict | None = None,
+    slot_entries: list[dict] | None = None,
+    confirmed: bool = True,
 ) -> dict | None:
     """将最多 5 个敌方英雄整理为定位画像与伤害/坦度占比；若含记分板实时 KDA/出装则叠加动态威胁。"""
-    if not enemy_ids:
+    if not enemy_ids and not slot_entries:
         return None
     sb_by_hero: dict[str, dict] = {}
     if isinstance(scoreboard, dict):
@@ -67,15 +69,33 @@ def enemy_profile(
     ds = getattr(store, "dataset", None)
     item_meta = ds.optional_table("item_metadata.json") if ds is not None and hasattr(ds, "optional_table") else {}
 
+    raw_items: list[tuple[str, int | None, str, float]] = []
+    if slot_entries:
+        for idx, entry in enumerate(slot_entries):
+            if isinstance(entry, dict) and entry.get("hero_id"):
+                raw_items.append((
+                    str(entry["hero_id"]),
+                    int(entry.get("slot", idx)),
+                    str(entry.get("source") or source),
+                    float(entry.get("confidence", 1.0 if (entry.get("source") or source) == "manual" else 0.9) or 0.0),
+                ))
+    else:
+        for idx, raw in enumerate(enemy_ids or ()):
+            if raw:
+                raw_items.append((str(raw), idx, source, 1.0 if source == "manual" else 0.9))
+
     heroes: list[dict] = []
     seen: set[str] = set()
-    for raw in enemy_ids:
+    sources_seen: list[str] = []
+    for raw, slot_idx, hero_src, hero_conf in raw_items:
         if not raw:
             continue
         hid = store.resolve_hero(raw) if hasattr(store, "resolve_hero") else str(raw)
         if not hid or hid in seen:
             continue
         seen.add(hid)
+        if hero_src and hero_src not in sources_seen:
+            sources_seen.append(hero_src)
         h = (getattr(store, "heroes", None) or {}).get(hid) or {"id": hid, "name": hid, "roles": []}
         roles = [str(r) for r in (h.get("roles") or []) if r]
         sb_row = sb_by_hero.get(hid) or {}
@@ -84,10 +104,13 @@ def enemy_profile(
         fed = bool(sb_row.get("fed"))
         item_bias = _items_damage_bias(equipped, item_meta)
         heroes.append({
+            "slot": slot_idx,
             "hero_id": hid,
             "name": h.get("name") or hid,
             "nick": h.get("nick") or "",
             "roles": roles,
+            "source": hero_src,
+            "confidence": round(float(hero_conf), 3),
             "items": equipped,
             "kda": kda,
             "fed": fed,
@@ -157,8 +180,12 @@ def enemy_profile(
     if sup_w >= 2:
         tags.append("多辅助/回复")
 
+    avg_conf = round(sum(float(h.get("confidence") or 0.0) for h in heroes) / len(heroes), 3)
     return {
         "source": source,
+        "sources": sources_seen or [source],
+        "confirmed": bool(confirmed),
+        "confidence": avg_conf,
         "heroes": heroes,
         "profile": {
             **counts,
@@ -199,8 +226,10 @@ def recommend_rule_items(
     owned_items: set[str] | None = None,
     limit: int = 3,
 ) -> list[dict]:
-    """根据敌方阵容画像，在英雄自身常出成装中筛出针对性规则建议。"""
+    """根据敌方阵容画像，在英雄自身常出成装中筛出针对性规则建议（仅消费已确认敌方集合）。"""
     if not shop_stats or not enemies:
+        return []
+    if enemies.get("confirmed") is False:
         return []
     prof = enemies.get("profile") or {}
     items = shop_stats.get("items") or []
