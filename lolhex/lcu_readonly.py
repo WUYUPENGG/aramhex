@@ -99,8 +99,36 @@ def parse_lockfile_text(text: str, *, path: Path | None = None) -> LockfileInfo 
     return LockfileInfo(process_name=proc, pid=pid, port=port, password=pwd, protocol=proto, path=path)
 
 
+def extract_client_dirs_from_exe_paths(exe_paths: list[str]) -> list[Path]:
+    """从 Windows 注册表历史记录（如 AppCompatFlags / MuiCache）提取 LeagueClient 目录。"""
+    out: list[Path] = []
+    seen: set[str] = set()
+    for raw in exe_paths or ():
+        if not isinstance(raw, str):
+            continue
+        s = raw.strip().strip('"')
+        # MuiCache 键名可能带 .FriendlyAppName / .ApplicationCompany 后缀
+        for suf in (".FriendlyAppName", ".ApplicationCompany"):
+            if s.endswith(suf):
+                s = s[: -len(suf)]
+        low = s.lower()
+        if not (low.endswith("\\leagueclient.exe") or low.endswith("/leagueclient.exe")
+                or low.endswith("\\leagueclientux.exe") or low.endswith("/leagueclientux.exe")):
+            continue
+        # 兼容跨平台测试（Windows 反斜杠路径）
+        sep_idx = max(s.rfind("\\"), s.rfind("/"))
+        if sep_idx <= 0:
+            continue
+        parent = s[:sep_idx]
+        key = parent.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(Path(parent))
+    return out
+
+
 def _windows_registry_dirs() -> list[Path]:
-    """仅在 Windows 上只读注册表中腾讯/拳头 LOL 安装目录（不读进程内存）。"""
+    """仅在 Windows 上只读注册表中腾讯/WeGame/拳头 LOL 安装目录与已运行路径缓存（不碰游戏进程、不读内存）。"""
     if sys.platform != "win32":
         return []
     out: list[Path] = []
@@ -113,6 +141,11 @@ def _windows_registry_dirs() -> list[Path]:
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Tencent\LOL", ("InstallPath", "installPath", "Path")),
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Tencent\LOL", ("InstallPath", "installPath", "Path")),
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Riot Games, Inc\League of Legends", ("Location",)),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\英雄联盟", ("InstallLocation", "DisplayIcon")),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\英雄联盟", ("InstallLocation", "DisplayIcon")),
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\英雄联盟", ("InstallLocation", "DisplayIcon")),
+        (winreg.HKEY_CURRENT_USER, r"Software\Tencent\WeGame", ("InstallPath", "Path", "GameInstallPath")),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Tencent\WeGame", ("InstallPath", "Path")),
     )
     for root, subkey, values in reg_specs:
         try:
@@ -123,11 +156,54 @@ def _windows_registry_dirs() -> list[Path]:
                     except OSError:
                         continue
                     if isinstance(val, str) and val.strip():
-                        p = Path(val.strip())
+                        clean = val.strip().strip('"').split(",")[0].strip()
+                        p = Path(clean)
+                        if p.suffix.lower() == ".exe":
+                            p = p.parent
                         out.append(p)
                         out.append(p / "LeagueClient")
+                        out.append(p / "英雄联盟" / "LeagueClient")
+                        out.append(p.parent / "WeGameApps" / "英雄联盟" / "LeagueClient")
         except OSError:
             continue
+
+    # 读取 Windows 资源管理器自动记录的曾启动程序路径（纯 HKCU 静态注册表，不调用 OpenProcess）
+    exe_names: list[str] = []
+    for subkey in (
+        r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store",
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+    ):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                idx = 0
+                while True:
+                    try:
+                        name, _, _ = winreg.EnumValue(key, idx)
+                    except OSError:
+                        break
+                    idx += 1
+                    if isinstance(name, str) and "leagueclient" in name.lower():
+                        exe_names.append(name)
+        except OSError:
+            continue
+    out.extend(extract_client_dirs_from_exe_paths(exe_names))
+
+    # RiotClientInstalls.json（外服/拳头客户端标准路径清单）
+    rc_json = Path(r"C:\ProgramData\Riot Games\RiotClientInstalls.json")
+    if rc_json.is_file():
+        try:
+            import json as _json
+            data = _json.loads(rc_json.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                assoc = data.get("associated_client")
+                if isinstance(assoc, dict):
+                    for k in assoc.keys():
+                        if isinstance(k, str) and k.strip():
+                            p = Path(k.strip())
+                            out.append(p)
+                            out.append(p / "LeagueClient")
+        except (OSError, ValueError):
+            pass
     return out
 
 
@@ -147,7 +223,7 @@ def candidate_lockfile_paths(client_dir: str = "") -> list[Path]:
     for d in _windows_registry_dirs():
         cands.append(d / "lockfile")
     if sys.platform == "win32":
-        for drive in ("C:", "D:", "E:", "F:", "G:"):
+        for drive in ("C:", "D:", "E:", "F:", "G:", "H:"):
             cands.extend([
                 Path(f"{drive}\\WeGameApps\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\WeGameApps\\英雄联盟\\lockfile"),
@@ -157,6 +233,12 @@ def candidate_lockfile_paths(client_dir: str = "") -> list[Path]:
                 Path(f"{drive}\\腾讯游戏\\英雄联盟\\lockfile"),
                 Path(f"{drive}\\Program Files\\腾讯游戏\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\Program Files (x86)\\腾讯游戏\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\LOL\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\Game\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\Games\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\Game\\WeGameApps\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\Games\\WeGameApps\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\Riot Games\\League of Legends\\lockfile"),
             ])
     dedup: list[Path] = []
@@ -300,7 +382,9 @@ def summarize_match_history(
             break
     streak = streak_cnt if first_won else -streak_cnt
 
-    champ_counts = Counter(p["champ_id"] for p in selected if p["champ_id"])
+    # 最近 20 局内常用前 3 英雄（全量近 20 把统计，避免仅按单一队列过滤时漏掉常用英雄）
+    recent20 = parsed[:20]
+    champ_counts = Counter(p["champ_id"] for p in recent20 if p["champ_id"])
     top_heroes: list[str] = []
     hmap = heroes_map or {}
     for cid, _ in champ_counts.most_common(3):

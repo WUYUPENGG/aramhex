@@ -506,6 +506,18 @@ class MainWindow(QMainWindow):
         self.set_lcu_readonly = QCheckBox("本机 LCU 只读查战绩")
         self.set_lcu_readonly.setChecked(getattr(s, "lcu_readonly_history", True))
         self.set_lcu_readonly.setToolTip("默认开启：仅通过本机 lockfile 发送 GET 只读查自己和本区队友胜率；绝不做抢英雄/自动接受等任何写操作")
+        self.set_lcu_dir = QLineEdit(getattr(s, "lcu_client_dir", ""))
+        self.set_lcu_dir.setPlaceholderText("LOL 客户端目录（留空自动查找 lockfile，如 D:\\WeGameApps\\英雄联盟\\LeagueClient）")
+        self.set_lcu_dir.editingFinished.connect(self._settings_edited)
+        self.btn_lcu_dir = QPushButton("选择目录")
+        self.btn_lcu_dir.clicked.connect(self._browse_lcu_dir)
+        lcu_dir_row = QHBoxLayout()
+        lcu_dir_row.setSpacing(6)
+        lcu_dir_row.addWidget(self.set_lcu_dir, 1)
+        lcu_dir_row.addWidget(self.btn_lcu_dir)
+        self.lcu_dir_box = QWidget()
+        self.lcu_dir_box.setLayout(lcu_dir_row)
+        lcu_dir_row.setContentsMargins(0, 0, 0, 0)
         self.set_pin_panel = QCheckBox("对局中默认固定展开浮窗面板")
         self.set_pin_panel.setChecked(getattr(s, "overlay_pin_panel", True))
         self.set_pin_panel.setToolTip("默认勾选：对局中浮窗面板保持固定展开；取消后离开鼠标 5 秒自动收起")
@@ -539,12 +551,13 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_enemy_rules, 7, 1)
         g.addWidget(self.set_teammate_ocr, 8, 1)
         g.addWidget(self.set_lcu_readonly, 9, 1)
-        g.addWidget(self.set_pin_panel, 10, 1)
-        g.addWidget(self.set_pin_overlay, 11, 1)
-        g.addWidget(self.set_auto, 12, 1)
-        g.addWidget(self.set_data, 13, 1)
-        g.addWidget(self.set_usage, 14, 1)
-        g.addWidget(self.badge_preview, 5, 2, 9, 1, Qt.AlignTop | Qt.AlignRight)
+        g.addWidget(self.lcu_dir_box, 10, 1, 1, 2)
+        g.addWidget(self.set_pin_panel, 11, 1)
+        g.addWidget(self.set_pin_overlay, 12, 1)
+        g.addWidget(self.set_auto, 13, 1)
+        g.addWidget(self.set_data, 14, 1)
+        g.addWidget(self.set_usage, 15, 1)
+        g.addWidget(self.badge_preview, 5, 2, 5, 1, Qt.AlignTop | Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
         for combo in (self.set_lang, self.set_corner, self.set_badge):
@@ -943,6 +956,8 @@ class MainWindow(QMainWindow):
             pairs.append((self.set_teammate_ocr, lambda w: w.setChecked(getattr(s, "teammate_ocr", True))))
         if hasattr(self, "set_lcu_readonly"):
             pairs.append((self.set_lcu_readonly, lambda w: w.setChecked(getattr(s, "lcu_readonly_history", True))))
+        if hasattr(self, "set_lcu_dir"):
+            pairs.append((self.set_lcu_dir, lambda w: w.setText(getattr(s, "lcu_client_dir", ""))))
         for w, fn in pairs:
             old = w.blockSignals(True)
             try:
@@ -1071,6 +1086,14 @@ class MainWindow(QMainWindow):
                 panel.set_pinned_ball(True)
         self._write_settings()
 
+    def _browse_lcu_dir(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        cur = self.set_lcu_dir.text().strip() if hasattr(self, "set_lcu_dir") else ""
+        chosen = QFileDialog.getExistingDirectory(self, "选择英雄联盟安装目录（含 LeagueClient 或 lockfile）", cur)
+        if chosen and hasattr(self, "set_lcu_dir"):
+            self.set_lcu_dir.setText(chosen)
+            self._settings_edited()
+
     def _autostart_edited(self, on: bool) -> None:
         try:
             autostart.set_enabled(on)
@@ -1105,6 +1128,8 @@ class MainWindow(QMainWindow):
             s.set_by_user("teammate_ocr", self.set_teammate_ocr.isChecked())
         if hasattr(self, "set_lcu_readonly"):
             s.set_by_user("lcu_readonly_history", self.set_lcu_readonly.isChecked())
+        if hasattr(self, "set_lcu_dir"):
+            s.set_by_user("lcu_client_dir", self.set_lcu_dir.text().strip())
         if hasattr(self, "set_pin_panel"):
             panel_on = self.set_pin_panel.isChecked()
             s.set_by_user("overlay_pin_panel", panel_on)

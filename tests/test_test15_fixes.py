@@ -240,3 +240,30 @@ def test_shop_hysteresis_and_shoplayer_ignores_timing_ms(monkeypatch):
     assert ShopLayer._counter_badge({"rule_id": "enemy_tank_heavy"}) == "针对·打肉"
     assert ShopLayer._counter_badge({"rule_reason": "敌方多回血"}) == "针对·重伤"
     assert ShopLayer._counter_badge({}) == "针对装"
+
+
+def test_lcu_extract_client_dirs_from_exe_paths_and_top3_recent20():
+    """支持从 Windows AppCompatFlags/MuiCache 路径自动反推任意盘符的 LeagueClient 目录，并按近 20 局算前 3 常用英雄。"""
+    from lolhex.lcu_readonly import extract_client_dirs_from_exe_paths, summarize_match_history
+
+    dirs = extract_client_dirs_from_exe_paths([
+        r"E:\MyCustomGames\英雄联盟\LeagueClient\LeagueClient.exe",
+        r"E:\MyCustomGames\英雄联盟\LeagueClient\LeagueClientUx.exe.FriendlyAppName",
+        r"C:\Windows\explorer.exe",
+    ])
+    assert len(dirs) == 1
+    assert str(dirs[0]).replace("/", "\\").endswith(r"英雄联盟\LeagueClient")
+
+    # 20 局里：5 局海斗(2400)玩金克丝，15 局其他模式玩 8 局泽拉斯 + 7 局拉克丝 → 常用前 3 覆盖近 20 局全部
+    games = (
+        [{"queueId": 2400, "gameDuration": 900, "participants": [{"championId": 222, "stats": {"win": True, "kills": 5, "deaths": 2, "assists": 5}}]} for _ in range(5)]
+        + [{"queueId": 450, "gameDuration": 900, "participants": [{"championId": 101, "stats": {"win": True, "kills": 5, "deaths": 2, "assists": 5}}]} for _ in range(8)]
+        + [{"queueId": 450, "gameDuration": 900, "participants": [{"championId": 99, "stats": {"win": False, "kills": 5, "deaths": 2, "assists": 5}}]} for _ in range(7)]
+    )
+    res = summarize_match_history(
+        "Test#001",
+        {"games": {"games": games}},
+        heroes_map={"222": {"name": "金克丝"}, "101": {"name": "泽拉斯"}, "99": {"name": "拉克丝"}},
+    )
+    assert res is not None
+    assert res["top_heroes"] == ["泽拉斯", "拉克丝", "金克丝"]
