@@ -151,9 +151,12 @@ def candidate_lockfile_paths(client_dir: str = "") -> list[Path]:
             cands.extend([
                 Path(f"{drive}\\WeGameApps\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\WeGameApps\\英雄联盟\\lockfile"),
+                Path(f"{drive}\\Program Files\\WeGameApps\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\Program Files (x86)\\WeGameApps\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\腾讯游戏\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\腾讯游戏\\英雄联盟\\lockfile"),
                 Path(f"{drive}\\Program Files\\腾讯游戏\\英雄联盟\\LeagueClient\\lockfile"),
+                Path(f"{drive}\\Program Files (x86)\\腾讯游戏\\英雄联盟\\LeagueClient\\lockfile"),
                 Path(f"{drive}\\Riot Games\\League of Legends\\lockfile"),
             ])
     dedup: list[Path] = []
@@ -496,22 +499,31 @@ class ReadOnlyLCUClient:
 
         mates: list[dict] = []
         seen: set[str] = set()
-        for member in my_team:
+        for idx, member in enumerate(my_team):
             if not isinstance(member, dict):
                 continue
-            if local_cell is not None and member.get("cellId") == local_cell:
+            cell_id = member.get("cellId")
+            if local_cell is not None and cell_id == local_cell:
                 continue
             puuid = str(member.get("puuid") or "").strip()
             if not puuid or puuid == my_puuid or puuid in seen:
                 continue
             seen.add(puuid)
-            rid = self.summoner_name(puuid)
+            rid = self.summoner_name(puuid) or _riot_id_from_summoner(member)
             if not rid:
-                continue
+                rid = f"队友{idx + 1}"
+            raw_cid = member.get("championId") or member.get("championPickIntent") or 0
+            try:
+                cid_int = int(raw_cid)
+            except (TypeError, ValueError):
+                cid_int = 0
+            champ_id = str(cid_int) if cid_int > 0 else ""
             summary = self.match_summary(puuid, rid, heroes_map=heroes_map, count=20)
             mates.append({
                 "raw_name": rid,
                 "puuid": puuid,
+                "champion_id": champ_id,
+                "cell_id": cell_id,
                 "source": "lcu_readonly",
                 "summary": summary,
                 "history_status": "ok" if summary else "unavailable",

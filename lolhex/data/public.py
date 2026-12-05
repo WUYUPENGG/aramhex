@@ -863,16 +863,21 @@ class PublicStore(DataStore):
         return [dict(c) for c in self._component_reverse_map().get(str(item_id), ())]
 
     def _hero_starter_items(self, hero_id: str, item_meta: dict, core_order: dict[str, int]) -> list[str]:
-        """返回大乱斗开局 1400 金推荐出门装 ID（优先官方统计 builds.start，空时回落首件 <=1400g 合成件）。"""
+        """返回大乱斗开局 1500 金预算内的单套推荐出门装 ID（最多 2 件，累计价格 <= 1500g）。
+
+        优先取官方统计 builds.start 的第一套出门方案；空时回落当前推荐路线首件的 <=1500g 直属合成件。
+        """
+        budget = 1500
         starters: list[str] = []
         seen: set[str] = set()
+        spent = 0
         if hasattr(self, "official_hero"):
             try:
                 off = self.official_hero(hero_id, allow_network=False) or {}
             except Exception:
                 off = {}
             start_rows = (off.get("builds") or {}).get("start") or []
-            for row in start_rows[:2]:
+            for row in start_rows[:1]:
                 if not isinstance(row, dict):
                     continue
                 for raw_id in row.get("items") or ():
@@ -881,25 +886,30 @@ class PublicStore(DataStore):
                         continue
                     meta = item_meta.get(sid) if isinstance(item_meta, dict) else None
                     price = meta.get("total") if isinstance(meta, dict) else None
-                    if isinstance(price, (int, float)) and 250 <= price <= 1400:
+                    if isinstance(price, (int, float)) and 250 <= price <= budget and spent + int(price) <= budget:
                         seen.add(sid)
                         starters.append(sid)
+                        spent += int(price)
+                        if len(starters) >= 2:
+                            break
         if not starters and core_order:
             first_core = next((iid for iid, ord_i in core_order.items() if ord_i == 1), None)
             if first_core:
                 for comp in self.item_components(first_core):
-                    if comp["price"] <= 1400 and comp["item_id"] not in seen:
+                    c_price = int(comp.get("price") or 0)
+                    if 250 <= c_price <= budget and spent + c_price <= budget and comp["item_id"] not in seen:
                         seen.add(comp["item_id"])
                         starters.append(comp["item_id"])
+                        spent += c_price
                         if len(starters) >= 2:
                             break
         return starters
 
-    def shop_item_stats(self, hero_id: str) -> dict | None:
+    def shop_item_stats(self, hero_id: str, *, route_index: int = 0) -> dict | None:
         """商店框选与出装页所需的完整装备统计（纯数据计算，不依赖截图）。
 
         口径：
-        - 前三件推荐顺序：来自 core_builds.json（前 5% 分段优先，否则全体）；
+        - 前三件推荐顺序：来自 core_builds.json（前 5% 分段优先，否则全体），支持按 route_index 切换路线；
         - 单件持有率（选取率）：hero_item_holdings[hero_id][item_id].games / equipment_heroes[hero_id].games；
         - 装备属性标签与分类：来自 item_metadata.json（兜底 store.items）。
         """
@@ -911,9 +921,11 @@ class PublicStore(DataStore):
         core_rows = band_core or self._core_builds_from_table(
             self.dataset.optional_table("core_builds.json"), hid
         ) or []
+        active_route_idx = 0
         core_order: dict[str, int] = {}
         if core_rows:
-            for idx, iid in enumerate(core_rows[0]["items"], 1):
+            active_route_idx = max(0, min(int(route_index or 0), len(core_rows) - 1))
+            for idx, iid in enumerate(core_rows[active_route_idx]["items"], 1):
                 core_order[str(iid)] = idx
 
         holdings_table = (
@@ -985,6 +997,7 @@ class PublicStore(DataStore):
             "base_win": round(base_win, 4) if base_win is not None else None,
             "core_order": core_order,
             "core_builds": core_rows,
+            "active_route_index": active_route_idx,
             "start_items": start_items,
             "components": components,
             "items": items_out,

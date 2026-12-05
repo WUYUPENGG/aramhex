@@ -1,0 +1,242 @@
+"""test.15 实机反馈回归测试：选人队友战绩展示、多路线切换打框、出门装 1500g 预算与商店防闪烁。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+from PySide6.QtCore import QRect
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QApplication
+
+from lolhex.config import Settings
+from lolhex.data.public import PublicStore
+from lolhex.engine import Engine
+from lolhex.lcu_readonly import ReadOnlyLCUClient
+from lolhex.ui import buildview
+from lolhex.ui.overlay import ChampSelectLayer, ShopLayer
+from lolhex.vision import window as win
+
+
+def _make_public_store_for_routes(start_rows=None, core_rows=None, item_meta=None):
+    store = PublicStore.__new__(PublicStore)
+    store.static = {
+        "items": {
+            "3089": {"name": "灭世者的死亡之帽"},
+            "6653": {"name": "兰德里的折磨"},
+            "2503": {"name": "黯炎火炬"},
+            "3157": {"name": "中娅沙漏"},
+            "3135": {"name": "虚空之杖"},
+            "3802": {"name": "遗失的章节"},
+            "2508": {"name": "命定灰烬"},
+            "3112": {"name": "守护者之球"},
+            "1001": {"name": "速度之靴"},
+            "3057": {"name": "耀光"},
+            "1027": {"name": "蓝水晶"},
+            "2003": {"name": "生命药水"},
+        },
+        "heroes": {"99": {"id": "99", "name": "拉克丝", "roles": ["mage"]}},
+    }
+    meta = item_meta or {
+        "3089": {"category": "complete_equipment", "total": 3600, "types": ["SpellDamage"]},
+        "6653": {"category": "complete_equipment", "total": 3000, "types": ["SpellDamage", "Health"]},
+        "2503": {"category": "complete_equipment", "total": 2800, "types": ["SpellDamage", "Mana"]},
+        "3157": {"category": "complete_equipment", "total": 3250, "types": ["SpellDamage", "Armor"]},
+        "3135": {"category": "complete_equipment", "total": 3000, "types": ["SpellDamage", "MagicPenetration"]},
+        "3802": {"category": "component", "total": 1200, "into": ["2503"]},
+        "2508": {"category": "component", "total": 900, "into": ["2503", "6653"]},
+        "3112": {"category": "starter", "total": 950},
+        "1001": {"category": "boots", "total": 300},
+        "3057": {"category": "component", "total": 900},
+        "1027": {"category": "component", "total": 300},
+        "2003": {"category": "consumable", "total": 50},
+    }
+    cores = core_rows or [
+        {"items": ["2503", "6653", "3089"], "ordered": True, "games": 5000, "wins": 2650, "pick": 0.35},
+        {"items": ["6653", "3157", "3135"], "ordered": True, "games": 2000, "wins": 1160, "pick": 0.14},
+        {"items": ["3089", "3157", "6653"], "ordered": True, "games": 1200, "wins": 700, "pick": 0.08},
+    ]
+    tables = {
+        "core_builds.json": {"99": cores},
+        "hero_item_holdings.json": {
+            "99": {
+                "2503": {"games": 5000, "wins": 2650},
+                "6653": {"games": 4800, "wins": 2600},
+                "3089": {"games": 3500, "wins": 2050},
+                "3157": {"games": 3000, "wins": 1700},
+                "3135": {"games": 2400, "wins": 1400},
+            }
+        },
+        "equipment_heroes.json": {"99": {"games": 10000, "win_rate": 0.51}},
+        "item_metadata.json": meta,
+    }
+    store.dataset = SimpleNamespace(
+        revision="test-rev",
+        optional_table=lambda name: tables.get(name),
+        band_table=lambda name, band: None,
+    )
+    store.effective_band = lambda: None
+    store.official_hero = lambda hid, allow_network=False: {"builds": {"start": start_rows or []}}
+    return store
+
+
+def test_starter_items_respect_1500g_budget_and_single_set():
+    """出门装只取第一套方案且累计价格 <= 1500g、最多 2 件，不再合并两套框出 4 件。"""
+    # 两套出门方案合并原本会框出 4 件（950 + 300 + 900 + 300 = 2450g）
+    start_rows = [
+        {"items": ["3112", "1001", "2003"], "win": 0.54},  # 950 + 300 = 1250g（药水 50g 忽略）
+        {"items": ["3057", "1027"], "win": 0.52},          # 第二套不得再并入
+    ]
+    store = _make_public_store_for_routes(start_rows=start_rows)
+    stats = store.shop_item_stats("99")
+    assert stats is not None
+    assert stats["start_items"] == ["3112", "1001"]
+    assert len(stats["start_items"]) <= 2
+
+    # 回落首件合成件时（遗失的章节 1200g + 命定灰烬 900g = 2100g > 1500g），只框 1 件
+    store_fallback = _make_public_store_for_routes(start_rows=[])
+    stats_fb = store_fallback.shop_item_stats("99")
+    assert stats_fb is not None
+    assert stats_fb["start_items"] == ["3802"]
+
+
+def test_shop_item_stats_and_buildview_multi_route_switch():
+    """支持在 3–4 条推荐路线间切换，商店核心顺位与下一件推荐同步跟随所选路线。"""
+    store = _make_public_store_for_routes()
+    s0 = store.shop_item_stats("99", route_index=0)
+    s1 = store.shop_item_stats("99", route_index=1)
+    assert s0 is not None and s1 is not None
+    assert s0["active_route_index"] == 0
+    assert s0["core_order"] == {"2503": 1, "6653": 2, "3089": 3}
+    assert s1["active_route_index"] == 1
+    assert s1["core_order"] == {"6653": 1, "3157": 2, "3135": 3}
+
+    # Engine.set_build_route 同步驱动 shop_recommendations
+    eng = Engine.__new__(Engine)
+    eng.store = store
+    eng.store.resolve_hero = lambda h: str(h)
+    eng.settings = Settings()
+    eng.state = {
+        "hero_id": "99",
+        "enemies": None,
+        "inventory": {"confirmed": []},
+        "picked_augments": [],
+        "build_route_index": 0,
+    }
+    eng._lock = SimpleNamespace(__enter__=lambda s: None, __exit__=lambda s, *a: None)
+    eng._set = lambda **kw: eng.state.update(kw)
+
+    rec0 = eng.shop_recommendations("99", owned_items=[])
+    assert rec0["next_recommended_id"] == "2503"
+    assert rec0["active_route_index"] == 0
+
+    eng.set_build_route(1)
+    rec1 = eng.shop_recommendations("99", owned_items=[])
+    assert rec1["next_recommended_id"] == "6653"
+    assert rec1["active_route_index"] == 1
+
+    # buildview 浮窗模式下渲染可点击的路线切换链接
+    d = {
+        "builds": {
+            "core": [
+                {"items": [{"id": "2503", "name": "黯炎火炬"}], "ordered": True, "win": 0.53},
+                {"items": [{"id": "6653", "name": "兰德里"}], "ordered": True, "win": 0.58},
+            ]
+        }
+    }
+    html_lines = buildview.lines(d, None, True, compact=True, active_route=1, clickable_routes=True)
+    joined = "\n".join(html_lines)
+    assert "href='route:0'" in joined
+    assert "▸ 框选" in joined
+
+
+def test_lcu_champ_select_teammates_attach_champion_id_and_paint():
+    """LCU 选人队友携带 champion_id 且 ChampSelectLayer 直接绘制近 N 场/胜率/常用英雄。"""
+    QApplication.instance() or QApplication([])
+    cli = ReadOnlyLCUClient()
+    responses = {
+        "/lol-champ-select/v1/session": (200, {
+            "localPlayerCellId": 0,
+            "myTeam": [
+                {"cellId": 0, "puuid": "me-puuid", "championId": 99},
+                {"cellId": 1, "puuid": "mate-1", "championId": 222},
+                {"cellId": 2, "puuid": "mate-2", "championId": 81, "gameName": "EzPlayer"},
+            ],
+        }),
+        "/lol-summoner/v1/current-summoner": (200, {"puuid": "me-puuid", "gameName": "Me", "tagLine": "001"}),
+        "/lol-summoner/v2/summoners/puuid/mate-1": (200, {"gameName": "JinxMain", "tagLine": "123"}),
+        "/lol-summoner/v2/summoners/puuid/mate-2": (404, None),
+        "/lol-match-history/v1/products/lol/mate-1/matches": (200, {
+            "games": {
+                "games": [
+                    {
+                        "queueId": 2400,
+                        "gameDuration": 900,
+                        "participants": [{"championId": 222, "stats": {"win": True, "kills": 10, "deaths": 3, "assists": 12}}],
+                    }
+                    for _ in range(10)
+                ]
+            }
+        }),
+        "/lol-match-history/v1/products/lol/mate-2/matches": (403, None),
+    }
+    cli.get_json = lambda path, params=None: responses.get(path, (404, None))
+    mates = cli.fetch_champ_select_teammates(heroes_map={"222": {"name": "金克丝"}})
+    assert mates is not None and len(mates) == 2
+    assert mates[0]["champion_id"] == "222"
+    assert mates[0]["summary"]["games"] == 10
+    assert mates[0]["summary"]["top_heroes"] == ["金克丝"]
+    assert mates[1]["champion_id"] == "81"
+    assert mates[1]["raw_name"] == "EzPlayer"
+    assert mates[1]["history_status"] == "unavailable"
+
+    # 验证 ChampSelectLayer 绘制不会异常且包含队友战绩绘制区域
+    layer = ChampSelectLayer()
+    layer.resize(1280, 720)
+    layer.cs = {
+        "mine": "99",
+        "bench": [],
+        "team": [
+            {"hero_id": "99", "box": [20, 120, 70, 170], "win": 0.52, "grade": "A", "rank": 20, "total": 170},
+            {"hero_id": "222", "box": [20, 200, 70, 250], "win": 0.54, "grade": "S", "rank": 5, "total": 170},
+        ],
+        "teammates": mates,
+    }
+    img = QImage(1280, 720, QImage.Format_ARGB32)
+    painter = QPainter(img)
+    painter.end()
+    layer.render(img)
+
+
+def test_shop_hysteresis_and_shoplayer_ignores_timing_ms(monkeypatch):
+    """ShopViewCache 保持 2 帧防抖滞回且 timing_ms 变化不触发 ShopLayer 冗余重绘。"""
+    QApplication.instance() or QApplication([])
+    from lolhex.vision import shop as shop_mod
+
+    cache = shop_mod.ShopViewCache()
+    assert cache.hold_misses == 2
+    ctx = (1920, 1080, (0, 0), "all", "all")
+    slot = [{"item_id": "2503", "box": (100, 100, 140, 140), "score": 0.9}]
+    assert len(cache.stabilize_slots(ctx, slot)) == 1
+    assert len(cache.stabilize_slots(ctx, [])) == 1
+
+    # ShopLayer 忽略 timing_ms 波动
+    rect = win.Rect(0, 0, 1920, 1080)
+    layer = ShopLayer()
+    repaints = []
+    monkeypatch.setattr(layer, "update", lambda: repaints.append(1))
+    monkeypatch.setattr(layer, "_place", lambda r, h=0: None)
+    snap1 = {"settings": {"shop_overlay": True}, "shop": {"open": True, "slots": [{"item_id": "2503"}], "timing_ms": {"total": 10.0}}}
+    snap2 = {"settings": {"shop_overlay": True}, "shop": {"open": True, "slots": [{"item_id": "2503"}], "timing_ms": {"total": 12.5}}}
+    layer.update_from(snap1, rect, 0)
+    layer.update_from(snap2, rect, 0)
+    assert len(repaints) == 1
+
+    # 黄色针对框显示明确针对类型，不再只写晦涩的「规则」
+    assert ShopLayer._counter_badge({"rule_id": "enemy_heal_heavy"}) == "针对·重伤"
+    assert ShopLayer._counter_badge({"rule_id": "enemy_shield_heavy"}) == "针对·破盾"
+    assert ShopLayer._counter_badge({"rule_id": "enemy_fed_ap"}) == "针对·魔抗"
+    assert ShopLayer._counter_badge({"rule_id": "enemy_fed_ad"}) == "针对·护甲"
+    assert ShopLayer._counter_badge({"rule_id": "enemy_tank_heavy"}) == "针对·打肉"
+    assert ShopLayer._counter_badge({"rule_reason": "敌方多回血"}) == "针对·重伤"
+    assert ShopLayer._counter_badge({}) == "针对装"

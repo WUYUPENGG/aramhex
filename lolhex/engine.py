@@ -179,6 +179,7 @@ class Engine:
             "scoreboard": None,    # 模块 C2：Tab 记分板跨帧聚合快照（双方头像/装备/敌方 KDA）
             "inventory": empty_inventory_state(),  # 模块 B：底部 6 格已购装备持久化状态（关店不丢失）
             "shop": None,          # 模块 B：商店打开时的装备框选状态
+            "build_route_index": 0,  # 当前选中的核心三件出装路线索引（0=默认推荐，1/2/3=胜率备选路线）
             "picked_augments": [], # 模块 D 预留：已选海克斯 ID 列表
         }
 
@@ -245,10 +246,28 @@ class Engine:
     def set_hero(self, hero_key) -> None:
         hid = self.store.resolve_hero(hero_key) if hero_key else None
         self._manual_hero = hid is not None
-        self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[])
+        prev_hid = self.state.get("hero_id")
+        if hid != prev_hid:
+            self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[], build_route_index=0)
+        else:
+            self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[])
         if hid:
             threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
         self._reevaluate()
+
+    def set_build_route(self, index: int) -> int:
+        """切换局内商店框选跟随的核心出装路线（0=默认推荐路线，1/2/3=按胜率排序的备选路线）。"""
+        try:
+            idx = max(0, int(index))
+        except (TypeError, ValueError):
+            idx = 0
+        hid = self.state.get("hero_id")
+        if hid and hasattr(self.store, "shop_item_stats"):
+            stats = self.store.shop_item_stats(hid, route_index=idx)
+            if isinstance(stats, dict):
+                idx = int(stats.get("active_route_index") or 0)
+        self._set(build_route_index=idx)
+        return idx
 
     def set_band(self, band: str | None, by_user: bool = True) -> None:
         """切换参考分数段（None/"" = 全体），记住选择，并按新数据重算面板和三选一推荐。
@@ -589,6 +608,10 @@ class Engine:
                     merged["source"] = "lcu_readonly"
                 if entry.get("puuid"):
                     merged["puuid"] = entry["puuid"]
+                if entry.get("champion_id"):
+                    merged["champion_id"] = entry["champion_id"]
+                if entry.get("cell_id") is not None:
+                    merged["cell_id"] = entry["cell_id"]
                 if entry.get("summary") is not None:
                     merged["summary"] = entry["summary"]
                 if entry.get("history_status"):
@@ -611,9 +634,20 @@ class Engine:
         if not getattr(self.settings, "lcu_readonly_history", True):
             return None
         heroes_map = getattr(getattr(self, "store", None), "heroes", None) or {}
-        lcu_mates = self._lcu().fetch_champ_select_teammates(heroes_map=heroes_map)
+        lcu = self._lcu()
+        lcu_mates = lcu.fetch_champ_select_teammates(heroes_map=heroes_map)
         if not lcu_mates:
+            has_lf = lcu._ensure_lockfile() is not None
+            st_msg = "no_lockfile" if not has_lf else "no_session"
+            if getattr(self, "_last_lcu_cs_log", None) != st_msg:
+                self._last_lcu_cs_log = st_msg
+                log.info("选人只读 LCU 暂未取到队友战绩（状态：%s）", "未找到 lockfile，可在设置指定客户端目录" if not has_lf else "不在选人会话或返回空")
             return None
+        ok_cnt = sum(1 for m in lcu_mates if m.get("summary"))
+        log_sig = (len(lcu_mates), ok_cnt)
+        if getattr(self, "_last_lcu_cs_log", None) != log_sig:
+            self._last_lcu_cs_log = log_sig
+            log.info("选人只读 LCU 已识别 %d 名队友，其中 %d 名有本区近期战绩", len(lcu_mates), ok_cnt)
         nb = self._notebook()
         nb.record_seen(
             [m["raw_name"] for m in lcu_mates if m.get("raw_name")],
@@ -1032,6 +1066,7 @@ class Engine:
                 "owned": is_owned,
                 "low_sample": bool(info.get("low_sample", False)),
                 "source": info.get("source", "stats"),
+                "rule_id": info.get("rule_id"),
                 "rule_reason": info.get("rule_reason"),
                 "disclaimer": info.get("disclaimer"),
                 "is_next": is_next,
@@ -1091,6 +1126,7 @@ class Engine:
             "stable": quality == "ok",
             "hero_id": (rec or {}).get("hero_id") or self.state.get("hero_id"),
             "band_label": (rec or {}).get("band_label", "全体"),
+            "active_route_index": int((rec or {}).get("active_route_index") or 0),
             "owned_items": confirmed_owned,
             "next_recommended_id": next_id,
             "build_stage": build_stage,
@@ -1337,13 +1373,18 @@ class Engine:
         hero_id: str | None = None,
         enemies: list[str] | dict | None = None,
         owned_items: list[str] | set[str] | None = None,
+        route_index: int | None = None,
     ) -> dict | None:
         """合并商店单件统计、前三件顺序、已购装备进度与敌方阵容规则推荐。"""
         with getattr(self.store, "_lock", nullcontext()):
             hid = self.store.resolve_hero(hero_id) if hero_id else self.state.get("hero_id")
             if not hid or not hasattr(self.store, "shop_item_stats"):
                 return None
-            stats = self.store.shop_item_stats(hid)
+            r_idx = self.state.get("build_route_index", 0) if route_index is None else int(route_index)
+            try:
+                stats = self.store.shop_item_stats(hid, route_index=r_idx)
+            except TypeError:
+                stats = self.store.shop_item_stats(hid)
             if not stats:
                 return None
             if enemies is None:
@@ -1407,6 +1448,7 @@ class Engine:
                     **it,
                     "owned": is_owned,
                     "source": "rule" if rule_hit else "stats",
+                    "rule_id": rule_hit.get("rule_id") if rule_hit else None,
                     "rule_reason": rule_hit["rule_reason"] if rule_hit else None,
                     "disclaimer": rule_hit["disclaimer"] if rule_hit else None,
                 }
@@ -1451,6 +1493,7 @@ class Engine:
                 "base_win": stats["base_win"],
                 "core_order": stats["core_order"],
                 "core_builds": stats["core_builds"],
+                "active_route_index": int(stats.get("active_route_index") or 0),
                 "owned_items": sorted(owned),
                 "next_recommended_id": next_recommended_id,
                 "build_stage": build_stage,
@@ -1706,7 +1749,7 @@ class Engine:
 
     def _set_hero_auto(self, hid: str, source: str) -> None:
         if self.state["hero_id"] != hid:
-            self._set(hero_id=hid, hero_source=source)
+            self._set(hero_id=hid, hero_source=source, build_route_index=0)
             threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
             self._reevaluate()
 

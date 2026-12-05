@@ -42,7 +42,16 @@ def skills_line(d: dict, show_win: bool, muted: str = GRAY) -> str | None:
     return s
 
 
-def lines(d: dict, icons, show_win: bool, size: int = 24, compact: bool = False, muted: str = GRAY) -> list[str]:
+def lines(
+    d: dict,
+    icons,
+    show_win: bool,
+    size: int = 24,
+    compact: bool = False,
+    muted: str = GRAY,
+    active_route: int = 0,
+    clickable_routes: bool = False,
+) -> list[str]:
     """出装相关的几行：召唤师技能（有数据时）、核心三件（最多 3 套）、鞋子、出门装。compact=浮窗（图标小一号、行更紧凑）。"""
     b = d.get("builds") or {}
     wr = (lambda x: f" <span style='color:{muted}'>{_pct(x)}</span>") if show_win else (lambda x: "")
@@ -71,8 +80,18 @@ def lines(d: dict, icons, show_win: bool, size: int = 24, compact: bool = False,
     cores = b.get("core") or []
     if cores:  # 选了分段时标出用的是哪档（前 5% 或全体）
         band = d.get("core_band")
+        shown_cores = cores[:3]
+        act_idx = max(0, min(int(active_route or 0), len(shown_cores) - 1))
         out.append("<b>核心三件</b>" + (f" <span style='color:{muted}'>{escape(band)}</span>" if band else ""))
-        out.extend("　" + core(c) for c in cores[:3])
+        for i, c in enumerate(shown_cores):
+            if clickable_routes and len(shown_cores) > 1:
+                if i == act_idx:
+                    prefix = "<span style='color:#4ade80'><b>▸ 框选</b></span> "
+                else:
+                    prefix = f"<a href='route:{i}' style='color:#7ec0ff;text-decoration:none'>[路线{i + 1}]</a> "
+                out.append("　" + prefix + core(c))
+            else:
+                out.append("　" + core(c))
     shoes = (b.get("shoes") or [])[:2]
     if shoes:
         out.append("<b>鞋子</b>　" + "　".join(item(icons, x["item"], size) + wr(x.get("win")) for x in shoes))

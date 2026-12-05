@@ -576,6 +576,18 @@ class ChampSelectLayer(_Layer):
         bench_bottom_max = 0.0
         bench_x_min = float(self.width())
         bench_x_max = 0.0
+        # 选人队友战绩匹配表（优先按 LCU champion_id 精确对应到左侧对应英雄位，兜底按顺序匹配）
+        raw_mates = [m for m in (cs.get("teammates") or ()) if isinstance(m, dict)]
+        mates_by_cid: dict[str, dict] = {}
+        fallback_mates: list[dict] = []
+        for m in raw_mates:
+            cid = str(m.get("champion_id") or "").strip()
+            if cid and cid not in mates_by_cid:
+                mates_by_cid[cid] = m
+            else:
+                fallback_mates.append(m)
+        used_mate_ids: set[int] = set()
+        fb_cursor = 0
         for kind in ("cards", "bench", "team"):
             for s in cs.get(kind) or []:
                 x0, y0, x1, y1 = ((s["box"][0] - ox) / dpr, (s["box"][1] - oy) / dpr,
@@ -653,6 +665,80 @@ class ChampSelectLayer(_Layer):
                     p.setPen(QColor(240, 200, 90) if is_me else QColor(170, 176, 190))
                     p.drawText(QRect(r.x(), line.bottom(), r.width(), r.bottom() - line.bottom()),
                                Qt.AlignHCenter | Qt.AlignTop, ("我 · " if is_me else "") + sub)
+                    if not is_me and raw_mates:
+                        mate = mates_by_cid.get(str(s.get("hero_id") or ""))
+                        if mate is not None and id(mate) in used_mate_ids:
+                            mate = None
+                        if mate is None and fb_cursor < len(fallback_mates):
+                            mate = fallback_mates[fb_cursor]
+                            fb_cursor += 1
+                        if mate is not None:
+                            used_mate_ids.add(id(mate))
+                            msum = mate.get("summary") if isinstance(mate.get("summary"), dict) else None
+                            malert = mate.get("alert") if isinstance(mate.get("alert"), dict) else None
+                            if msum or malert or mate.get("tag") or mate.get("history_status") == "unavailable":
+                                line1_parts: list[str] = []
+                                if malert:
+                                    line1_parts.append(str(malert.get("badge") or "⚠"))
+                                elif mate.get("tag"):
+                                    line1_parts.append(f"[{mate['tag']}]")
+                                if msum:
+                                    gm = msum.get("games")
+                                    wr_v = msum.get("win_rate")
+                                    kda_v = msum.get("kda")
+                                    if wr_v is not None:
+                                        line1_parts.append(f"近{gm}场 {wr_v * 100:.0f}%" if gm else f"胜率 {wr_v * 100:.0f}%")
+                                    elif gm:
+                                        line1_parts.append(f"近{gm}场")
+                                    if kda_v is not None:
+                                        line1_parts.append(f"KDA {kda_v:.1f}")
+                                elif mate.get("history_status") == "unavailable":
+                                    line1_parts.append("跨区/隐藏战绩")
+                                top_h = (msum or {}).get("top_heroes") or []
+                                line1 = " · ".join(line1_parts) if line1_parts else str(mate.get("raw_name") or "")
+                                line2 = ("常用: " + "/".join(top_h[:3])) if top_h else str(mate.get("raw_name") or "")
+                                mf = QFont("Microsoft YaHei UI")
+                                mf.setPixelSize(max(9, int(px * 0.86)))
+                                mf.setBold(True)
+                                mf2 = QFont("Microsoft YaHei UI")
+                                mf2.setPixelSize(max(9, int(px * 0.78)))
+                                fm1, fm2 = QFontMetrics(mf), QFontMetrics(mf2)
+                                pad_m = 6
+                                max_mw = max(110, min(int(pw * 3.8), self.width() - (r.right() + 14)))
+                                if max_mw >= 90:
+                                    mw = min(max_mw, max(fm1.horizontalAdvance(line1), fm2.horizontalAdvance(line2)) + pad_m * 2)
+                                    mr = QRect(r.right() + 6, r.y(), mw, r.height())
+                                    if malert and malert.get("level") == "high":
+                                        m_border = QColor(248, 113, 113, 235)
+                                        m_col1 = QColor(254, 202, 202)
+                                    elif malert:
+                                        m_border = QColor(251, 191, 36, 220)
+                                        m_col1 = QColor(253, 230, 138)
+                                    elif msum and isinstance(msum.get("win_rate"), (int, float)) and msum["win_rate"] >= 0.55:
+                                        m_border = QColor(74, 222, 128, 195)
+                                        m_col1 = QColor(134, 239, 172)
+                                    else:
+                                        m_border = QColor(148, 163, 184, 145)
+                                        m_col1 = QColor(226, 232, 240)
+                                    p.setPen(QPen(m_border, 1.2))
+                                    p.setBrush(QColor(12, 16, 24, 228))
+                                    p.drawRoundedRect(mr, 4, 4)
+                                    drawn.append(mr)
+                                    half_h = mr.height() // 2
+                                    p.setFont(mf)
+                                    p.setPen(m_col1)
+                                    p.drawText(
+                                        QRect(mr.x() + pad_m, mr.y() + 1, mr.width() - pad_m * 2, half_h),
+                                        Qt.AlignVCenter | Qt.AlignLeft,
+                                        fm1.elidedText(line1, Qt.ElideRight, mr.width() - pad_m * 2),
+                                    )
+                                    p.setFont(mf2)
+                                    p.setPen(QColor(180, 190, 208))
+                                    p.drawText(
+                                        QRect(mr.x() + pad_m, mr.y() + half_h, mr.width() - pad_m * 2, mr.height() - half_h),
+                                        Qt.AlignVCenter | Qt.AlignLeft,
+                                        fm2.elidedText(line2, Qt.ElideRight, mr.width() - pad_m * 2),
+                                    )
                 elif kind == "cards":
                     card_fill = card_picks.get(str(s.get("hero_id") or ""))
                     if card_fill and s is not best_card:
@@ -771,9 +857,49 @@ class ShopLayer(_Layer):
         opacity = int(settings.get("overlay_opacity", 85))
         self.bg_alpha = max(100, min(255, int(round(opacity * 2.55))))
         self._place(rect, hwnd)
-        if shop != self.shop:
+        # 忽略每 240ms 变化的 timing_ms，避免画面无变化时触发无意义重绘引起视觉微闪
+        cur_sig = {k: v for k, v in shop.items() if k != "timing_ms"}
+        prev_sig = {k: v for k, v in self.shop.items() if k != "timing_ms"} if isinstance(self.shop, dict) else None
+        if cur_sig != prev_sig:
             self.shop = shop
             self.update()
+
+    @staticmethod
+    def _counter_badge(slot: dict) -> str:
+        """将敌方针对规则转成玩家一眼能懂的短标签（替代原先晦涩的「规则」字样）。"""
+        rid = str(slot.get("rule_id") or "")
+        by_id = {
+            "enemy_heal_heavy": "针对·重伤",
+            "enemy_shield_heavy": "针对·破盾",
+            "enemy_fed_ap": "针对·魔抗",
+            "enemy_ap_heavy": "针对·魔抗",
+            "enemy_fed_ad": "针对·护甲",
+            "enemy_ad_heavy": "针对·护甲",
+            "enemy_crit_as": "针对·抗暴",
+            "enemy_tank_heavy": "针对·打肉",
+        }
+        if rid in by_id:
+            return by_id[rid]
+        reason = str(slot.get("rule_reason") or "")
+        for kw, lbl in (
+            ("重伤", "针对·重伤"),
+            ("回血", "针对·重伤"),
+            ("吸血", "针对·重伤"),
+            ("破盾", "针对·破盾"),
+            ("护盾", "针对·破盾"),
+            ("魔抗", "针对·魔抗"),
+            ("法伤", "针对·魔抗"),
+            ("法师", "针对·魔抗"),
+            ("护甲", "针对·护甲"),
+            ("物理", "针对·护甲"),
+            ("暴击", "针对·抗暴"),
+            ("坦", "针对·打肉"),
+            ("穿透", "针对·打肉"),
+            ("保命", "针对·保命"),
+        ):
+            if kw in reason:
+                return lbl
+        return "针对装"
 
     def paintEvent(self, _):
         shop = self.shop
@@ -820,7 +946,7 @@ class ShopLayer(_Layer):
                 badge_txt = "合成件"
             elif is_rule:
                 border = QColor(251, 191, 36)
-                badge_txt = "规则"
+                badge_txt = self._counter_badge(s)
             elif order is not None:
                 border = QColor(76, 163, 255)
                 badge_txt = f"#{order}"
@@ -845,7 +971,7 @@ class ShopLayer(_Layer):
             font.setBold(True)
             p.setFont(font)
             stat = ""
-            if is_rule and self.show_win and s.get("win") is not None:
+            if is_rule and self.show_win and s.get("win") is not None and badge_txt == "针对装":
                 stat = f" {_pct(s['win'])}"
             elif order is not None and not is_next and pick is not None:
                 stat = f" {int(round(pick * 100))}%"
@@ -1368,6 +1494,14 @@ class ControlPanel(QWidget):
         if href == "rescan":
             self.engine.rescan()
             self.give_back_focus()
+        elif isinstance(href, str) and href.startswith("route:"):
+            try:
+                idx = int(href.split(":", 1)[1])
+            except ValueError:
+                idx = 0
+            if hasattr(self.engine, "set_build_route"):
+                self.engine.set_build_route(idx)
+            self.give_back_focus()
         elif href == "quit":
             from .mainwindow import quit_app
             quit_app(self.engine)
@@ -1852,14 +1986,16 @@ class ControlPanel(QWidget):
                     extra_bits.append(f"<span style='color:#4ade80'>[{escape(str(m['tag']))}]</span>")
                 stxt = m.get("summary_text") or ""
                 if stxt:
-                    extra_bits.append(f"<span style='color:#fbbf24'>({escape(stxt)})</span>")
+                    extra_bits.append(f"<span style='color:#fbbf24'>{escape(stxt)}</span>")
+                elif m.get("history_status") == "unavailable" and m.get("source") == "lcu_readonly":
+                    extra_bits.append("<span style='color:#94a3b8'>跨区/隐藏战绩</span>")
                 cw, cl = int(m.get("coop_wins") or 0), int(m.get("coop_losses") or 0)
                 if cw + cl > 0:
                     extra_bits.append(f"<span style='color:#c4b5fd'>(同队{cw}胜{cl}负)</span>")
                 elif not stxt and int(m.get("met_count") or 0) >= 2:
                     extra_bits.append(f"<span style='color:#93c5fd'>(同队{int(m['met_count'])}次)</span>")
-                entries.append(escape(rn) + (" " + " ".join(extra_bits) if extra_bits else ""))
-            preview = "、".join(entries)
+                entries.append("• " + escape(rn) + (" · " + " ".join(extra_bits) if extra_bits else ""))
+            preview = "<br>".join(entries)
             alerts = teammate_profile.team_alerts(mates)
             warn_line = ""
             if alerts:
@@ -1867,7 +2003,7 @@ class ControlPanel(QWidget):
                 a_txt = "；".join(f"{escape(a['raw_name'])}({escape(a['reason'])})" for a in alerts[:2])
                 warn_head = "🚨 避坑/秒退预警" if any(a.get("dodge_recommended") for a in alerts) else "⚠ 战绩提醒"
                 warn_line = f"<br><span style='color:{a_col}'><b>{warn_head}</b>：{a_txt}</span>"
-            self.mate_label.setText(f"<span style='color:#93c5fd'><b>队友({len(mate_names)})</b></span>：{preview}{warn_line}")
+            self.mate_label.setText(f"<span style='color:#93c5fd'><b>队友({len(mate_names)})</b></span><br>{preview}{warn_line}")
             self._sync_mate_actions(mates, snap.get("phase"))
             if not self.mate_bar.isVisible():
                 self.mate_bar.show()
@@ -1887,7 +2023,18 @@ class ControlPanel(QWidget):
             if pk:
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
         if d:
-            parts.extend(buildview.lines(d, self.engine.icons, show_win, size=22, compact=True))
+            active_route = int(snap.get("build_route_index") or 0)
+            parts.extend(
+                buildview.lines(
+                    d,
+                    self.engine.icons,
+                    show_win,
+                    size=22,
+                    compact=True,
+                    active_route=active_route,
+                    clickable_routes=True,
+                )
+            )
             sk = buildview.skills_line(d, show_win)
             if sk:
                 parts.append(sk)
