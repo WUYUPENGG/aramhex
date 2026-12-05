@@ -219,8 +219,10 @@ class Settings:
     shop_overlay: bool = True       # 局内商店装备框选
     enemy_rules: bool = True        # 基于敌方阵容的规则式出装提示（显式标注非统计结论）
     teammate_ocr: bool = True       # 选人左下角聊天框队友 ID 识别
-    overlay_pin_button: bool = False  # 对局中常驻显示右上角浮窗按钮（不自动隐藏）
-    overlay_pin_panel: bool = False   # 对局中固定展开右上角出装/敌方信息面板（不 5 秒自动收起）
+    lcu_readonly_history: bool = True  # 默认开启：本机 LCU 纯只读 GET 查询自己与本区队友胜率（严禁任何写操作）
+    lcu_client_dir: str = ""        # 可选：手动指定 LOL 客户端目录以定位 lockfile（留空自动探测）
+    overlay_pin_button: bool = True   # 对局中常驻显示右上角浮窗按钮（默认固定，不自动隐藏）
+    overlay_pin_panel: bool = True    # 对局中默认固定展开右上角出装/双边阵容面板（不自动收起）
     teammate_api_url: str = ""      # 可选外部队友战绩摘要接口（默认空=关闭，仅存本机）
     teammate_api_token: str = ""    # 可选外部接口本机鉴权 Token（仅存本机，不进日志）
     overlay_opacity: int = 85       # 浮窗不透明度（30–100）
@@ -278,6 +280,15 @@ class Settings:
         hotkey_migrated = s.overlay_hotkey == "Ctrl+Shift+F8" and "overlay_hotkey" not in s.user_set
         if hotkey_migrated:
             s.overlay_hotkey = DEFAULT_OVERLAY_HOTKEY
+        # 策略更新：浮窗默认改为固定展开与常驻；老配置若从未手动改过（不在 user_set），自动升级为固定。
+        pin_migrated = False
+        if data and "user_set" in data:
+            if s.overlay_pin_panel is False and "overlay_pin_panel" not in s.user_set:
+                s.overlay_pin_panel = True
+                pin_migrated = True
+            if s.overlay_pin_button is False and "overlay_pin_button" not in s.user_set:
+                s.overlay_pin_button = True
+                pin_migrated = True
         if data and "user_set" not in data:
             # 1.1.0 以前的设置文件没记谁改过：和默认值不一样的就当玩家自己改的，云控改默认值时不碰
             dflt = cls()
@@ -311,13 +322,15 @@ class Settings:
             s.theme_mode = "system"
         if s.ui_preset not in UI_PRESETS:
             s.ui_preset = "liquid"
-        for flag in ("shop_overlay", "enemy_rules", "teammate_ocr"):
+        for flag in ("shop_overlay", "enemy_rules", "teammate_ocr", "lcu_readonly_history"):
             if not isinstance(getattr(s, flag), bool):
                 setattr(s, flag, True)
+        if not isinstance(s.lcu_client_dir, str):
+            s.lcu_client_dir = ""
         if not isinstance(s.overlay_pin_button, bool):
-            s.overlay_pin_button = False
+            s.overlay_pin_button = True
         if not isinstance(s.overlay_pin_panel, bool):
-            s.overlay_pin_panel = False
+            s.overlay_pin_panel = True
         if not isinstance(s.teammate_api_url, str):
             s.teammate_api_url = ""
         if not isinstance(s.teammate_api_token, str):
@@ -352,7 +365,7 @@ class Settings:
                 log.warning("坏的设置文件改名为 %s，这次用默认设置", backup.name)
             except OSError as e:
                 log.warning("坏的设置文件没法改名：%s", e)
-        if hotkey_migrated or not s.install_id or not path.exists():
+        if hotkey_migrated or pin_migrated or not s.install_id or not path.exists():
             s.install_id = s.install_id or secrets.token_hex(8)
             s.save(path)
         return s

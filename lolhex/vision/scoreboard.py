@@ -198,8 +198,9 @@ def read_scoreboard(
             })
         return rows
 
-    allies = _scan_side(layout.ally_portraits, layout.ally_items, layout.ally_kda, read_kda=False)
+    # 先扫敌方再扫我方：双方都读取 KDA 与实时装备，且保持已有测试按敌方顺序消费 kda_reader 的兼容契约
     enemies = _scan_side(layout.enemy_portraits, layout.enemy_items, layout.enemy_kda, read_kda=True)
+    allies = _scan_side(layout.ally_portraits, layout.ally_items, layout.ally_kda, read_kda=True)
     recognized_heroes = sum(1 for r in (*allies, *enemies) if r["hero_id"])
     recognized_kdas = sum(1 for r in enemies if r["kda"] is not None)
     if recognized_heroes < min_heroes and recognized_kdas < 3:

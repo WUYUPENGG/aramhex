@@ -498,18 +498,24 @@ def champ_select_summary(cs: dict, show_win: bool = True) -> str:
         if my_win is not None and b.get("win") is not None and b["win"] > my_win:
             txt = f"<b style='color:#5fd38d'>{txt} ↑{(b['win'] - my_win) * 100:.1f}</b>"
         items.append(txt)
+    comp = cs.get("team_comp") or {}
+    comp_banner = comp.get("banner_text") or comp.get("summary") or ""
     if cs.get("cards"):
         cards = sorted(cs["cards"], key=lambda c: -(c.get("win") or 0))
-        return "开局选英雄：" + "、".join(
+        res = "开局选英雄：" + "、".join(
             f"{c.get('name') or c['hero_id']} {c.get('grade') or ''}{' ' + _pct(c.get('win')) if show_win else ''}"
             for c in cards)
+        if comp_banner:
+            col = "#fbbf24" if comp.get("issues") else "#4ade80"
+            res += f"<br><span style='color:{col}'><b>{escape(comp_banner)}</b></span>"
+        return res
     head = "待选栏"
     if mine:
         head += f"（你：{mine.get('name')} {mine.get('grade') or ''}{' ' + _pct(my_win) if show_win else ''}）"
     res = f"{head}：" + "、".join(items)
-    comp_sum = (cs.get("team_comp") or {}).get("summary")
-    if comp_sum:
-        res += f"<br><span style='color:#fbbf24'><b>{escape(comp_sum)}</b></span>"
+    if comp_banner:
+        col = "#fbbf24" if comp.get("issues") else "#4ade80"
+        res += f"<br><span style='color:{col}'><b>{escape(comp_banner)}</b></span>"
     return res
 
 
@@ -552,15 +558,24 @@ class ChampSelectLayer(_Layer):
         my_win = (mine or {}).get("win")
         better = [b for b in bench if b.get("win") is not None and my_win is not None and b["win"] > my_win]
         best = max(better, key=lambda b: b["win"]) if better else None
+        comp_obj = cs.get("team_comp") or {}
         comp_picks = {
             str(pk["hero_id"]): str(pk.get("reason") or "补位")
-            for pk in ((cs.get("team_comp") or {}).get("bench_picks") or ())
+            for pk in (comp_obj.get("bench_picks") or ())
+            if isinstance(pk, dict) and pk.get("hero_id")
+        }
+        card_picks = {
+            str(pk["hero_id"]): str(pk.get("reason") or "补位")
+            for pk in (comp_obj.get("card_picks") or ())
             if isinstance(pk, dict) and pk.get("hero_id")
         }
         # 开局英雄卡：胜率最高的那张加金框
         cards = [c for c in cs.get("cards") or [] if c.get("win") is not None]
         best_card = max(cards, key=lambda c: c["win"]) if len(cards) >= 2 else None
         ox, oy = self.origin.x(), self.origin.y()
+        bench_bottom_max = 0.0
+        bench_x_min = float(self.width())
+        bench_x_max = 0.0
         for kind in ("cards", "bench", "team"):
             for s in cs.get(kind) or []:
                 x0, y0, x1, y1 = ((s["box"][0] - ox) / dpr, (s["box"][1] - oy) / dpr,
@@ -580,6 +595,9 @@ class ChampSelectLayer(_Layer):
                     fill_reason = comp_picks.get(str(s.get("hero_id") or ""))
                     color = QColor(95, 211, 141) if s in better else (QColor(56, 189, 248) if fill_reason else QColor(215, 218, 226))
                     r = QRect(int(x0 - 4), int(y1 + 2), int(pw + 8), int(px * (2.55 if fill_reason else 1.45)))
+                    bench_bottom_max = max(bench_bottom_max, float(r.bottom()))
+                    bench_x_min = min(bench_x_min, float(x0))
+                    bench_x_max = max(bench_x_max, float(x1))
                 elif kind == "cards":  # 卡片正下方
                     color = win_color(win)
                     r = QRect(int(x0 + pw * 0.07), int(y1 + 6), int(pw * 0.86), int(px * 3.0))
@@ -636,11 +654,86 @@ class ChampSelectLayer(_Layer):
                     p.drawText(QRect(r.x(), line.bottom(), r.width(), r.bottom() - line.bottom()),
                                Qt.AlignHCenter | Qt.AlignTop, ("我 · " if is_me else "") + sub)
                 elif kind == "cards":
+                    card_fill = card_picks.get(str(s.get("hero_id") or ""))
+                    if card_fill and s is not best_card:
+                        cyan = QPen(QColor(56, 189, 248), 2)
+                        p.setPen(cyan)
+                        p.setBrush(Qt.NoBrush)
+                        p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 4, 4)
                     sub = f"胜率第{s['rank']}/{s.get('total') or '?'}" if s.get("rank") else ""
+                    if card_fill and s is best_card:
+                        card_sub = f"★ 推荐·{card_fill}"
+                        sub_col = QColor(240, 200, 90)
+                    elif card_fill:
+                        card_sub = f"★ {card_fill}"
+                        sub_col = QColor(56, 189, 248)
+                    elif s is best_card:
+                        card_sub = "★ 推荐"
+                        sub_col = QColor(240, 200, 90)
+                    else:
+                        card_sub = sub
+                        sub_col = QColor(170, 176, 190)
                     p.setFont(small)
-                    p.setPen(QColor(240, 200, 90) if s is best_card else QColor(170, 176, 190))
+                    p.setPen(sub_col)
                     p.drawText(QRect(r.x(), line.bottom(), r.width(), r.bottom() - line.bottom()),
-                               Qt.AlignHCenter | Qt.AlignTop, "★ 推荐" if s is best_card else sub)
+                               Qt.AlignHCenter | Qt.AlignTop, card_sub)
+
+        # 选人界面顶部阵容诊断横幅：直接展示我方阵容构成短板（全射手/全法师/缺前排等）与备选补位推荐
+        banner_txt = str(comp_obj.get("banner_text") or comp_obj.get("summary") or "").strip()
+        next_banner_y = int(bench_bottom_max + 8) if bench_bottom_max > 0 else int(self.height() * 0.13)
+        if banner_txt and not cs.get("cards") and self.width() > 240 and self.height() > 160:
+            has_issue = bool(comp_obj.get("issues"))
+            bf = QFont("Microsoft YaHei UI")
+            bpx = max(11, min(15, int(self.height() * 0.0145)))
+            bf.setPixelSize(bpx)
+            bf.setBold(True)
+            fm_b = QFontMetrics(bf)
+            pad_x, pad_y = 14, 6
+            max_w = max(240, int(self.width() * 0.62))
+            elided = fm_b.elidedText(banner_txt, Qt.ElideRight, max_w - pad_x * 2)
+            bw = min(max_w, fm_b.horizontalAdvance(elided) + pad_x * 2)
+            bh = fm_b.height() + pad_y * 2
+            if bench_x_max > bench_x_min:
+                cx = (bench_x_min + bench_x_max) / 2.0
+            else:
+                cx = self.width() / 2.0
+            bx = max(12, min(self.width() - bw - 12, int(cx - bw / 2.0)))
+            by = max(8, min(self.height() - bh - 8, next_banner_y))
+            br = QRect(bx, by, bw, bh)
+            p.setPen(QPen(QColor(251, 191, 36, 225) if has_issue else QColor(74, 222, 128, 175), 1.5))
+            p.setBrush(QColor(12, 16, 24, 232))
+            p.drawRoundedRect(br, 8, 8)
+            p.setFont(bf)
+            p.setPen(QColor(253, 224, 71) if has_issue else QColor(134, 239, 172))
+            p.drawText(br, Qt.AlignCenter, elided)
+            drawn.append(br)
+            next_banner_y = br.bottom() + 6
+
+        # 选人界面顶部「避坑重逢 / 低胜率秒退预警」红色横幅（进局前第一时间醒目提示）
+        from .. import teammate_profile as _tp
+        dodge_txt = _tp.dodge_banner_text(cs.get("teammates"))
+        if dodge_txt and self.width() > 240 and self.height() > 160:
+            is_severe = dodge_txt.startswith("🚨")
+            df = QFont("Microsoft YaHei UI")
+            dpx = max(12, min(16, int(self.height() * 0.0155)))
+            df.setPixelSize(dpx)
+            df.setBold(True)
+            fm_d = QFontMetrics(df)
+            pad_x, pad_y = 16, 7
+            max_w = max(260, int(self.width() * 0.68))
+            elided_d = fm_d.elidedText(dodge_txt, Qt.ElideRight, max_w - pad_x * 2)
+            dw = min(max_w, fm_d.horizontalAdvance(elided_d) + pad_x * 2)
+            dh = fm_d.height() + pad_y * 2
+            dx = max(12, min(self.width() - dw - 12, int((self.width() - dw) / 2.0)))
+            dy = max(8, min(self.height() - dh - 8, next_banner_y))
+            dr = QRect(dx, dy, dw, dh)
+            p.setPen(QPen(QColor(248, 113, 113, 245) if is_severe else QColor(251, 191, 36, 230), 2.0))
+            p.setBrush(QColor(56, 12, 18, 242) if is_severe else QColor(42, 26, 10, 236))
+            p.drawRoundedRect(dr, 8, 8)
+            p.setFont(df)
+            p.setPen(QColor(254, 202, 202) if is_severe else QColor(253, 230, 138))
+            p.drawText(dr, Qt.AlignCenter, elided_d)
+            drawn.append(dr)
         p.end()
         self._publish(drawn, dpr)
 
@@ -932,11 +1025,13 @@ class ControlPanel(QWidget):
         self.search_feedback.setWordWrap(True)
         self.search_feedback.setStyleSheet("color:#e7c35a")
         self.search_feedback.hide()
-        # 选人队友 ID 快捷复制条（识别到队友时自动显示在浮窗里，无需切回主窗口）
+        # 选人/局内队友战绩与一键避坑条（支持本机只读 LCU 胜率、一键标记避坑、记本局胜负）
         self.mate_bar = QFrame()
         self.mate_bar.setObjectName("ovMate")
-        ml = QHBoxLayout(self.mate_bar)
-        ml.setContentsMargins(8, 5, 8, 5)
+        ml_wrap = QVBoxLayout(self.mate_bar)
+        ml_wrap.setContentsMargins(8, 5, 8, 5)
+        ml_wrap.setSpacing(4)
+        ml = QHBoxLayout()
         ml.setSpacing(6)
         self.mate_label = QLabel()
         self.mate_label.setTextFormat(Qt.RichText)
@@ -947,7 +1042,12 @@ class ControlPanel(QWidget):
         self.btn_copy_mates.clicked.connect(self._copy_teammates)
         ml.addWidget(self.mate_label, 1)
         ml.addWidget(self.btn_copy_mates, 0, Qt.AlignVCenter)
+        ml_wrap.addLayout(ml)
+        self.mate_actions_row = QHBoxLayout()
+        self.mate_actions_row.setSpacing(4)
+        ml_wrap.addLayout(self.mate_actions_row)
         self._mate_names: list[str] = []
+        self._mate_action_sig: tuple = ()
         self.mate_bar.hide()
 
         # 局内敌方阵容快捷查看与设置区（无需切回桌面 APP，展开可一键选预设或搜英雄补录）
@@ -1033,12 +1133,12 @@ class ControlPanel(QWidget):
         self.pin_panel_btn = QPushButton()
         self.pin_panel_btn.setToolTip("开启后右上角出装/敌方信息面板固定常驻，不再 5 秒自动收起。")
         self.pin_panel_btn.clicked.connect(self._toggle_pin_panel)
-        self._pinned_panel = bool(getattr(engine.settings, "overlay_pin_panel", False))
+        self._pinned_panel = bool(getattr(engine.settings, "overlay_pin_panel", True))
         self._show_pin_panel_btn()
         self.pin_btn = QPushButton()
         self.pin_btn.setToolTip("开启后对局中右上角小圆球一直常驻显示；关闭则移到角落才浮现。")
         self.pin_btn.clicked.connect(self._toggle_pin)
-        self._pinned_ball = bool(getattr(engine.settings, "overlay_pin_button", False))
+        self._pinned_ball = bool(getattr(engine.settings, "overlay_pin_button", True))
         self._show_pin_btn()
         self.bg_btn = QPushButton()
         self.bg_btn.setToolTip("详情的背景，点一下换：透明 → 半透明 → 不透明。\n"
@@ -1175,6 +1275,8 @@ class ControlPanel(QWidget):
     def toggle(self):
         self.expanded = not self.expanded
         self._away_since, self._hovered, self._auto_opened, self._hold_for_hero = None, False, False, False
+        if not self.expanded:
+            self._pin_panel_opened = True  # 用户手动收起后，本局不再因默认固定自动弹开
         log.debug("浮窗%s", "展开" if self.expanded else "收起")
         self._place_body()
 
@@ -1213,7 +1315,7 @@ class ControlPanel(QWidget):
         """展开后鼠标离开一段时间就收起；若开启了「📌 固定面板」则常驻不收起。"""
         if not self.expanded or not self.isVisible():
             return
-        if getattr(self, "_pinned_panel", False) or getattr(self.engine.settings, "overlay_pin_panel", False):
+        if getattr(self, "_pinned_panel", False) or getattr(self.engine.settings, "overlay_pin_panel", True):
             self._away_since = None
             return
         pos = QCursor.pos()
@@ -1280,6 +1382,60 @@ class ControlPanel(QWidget):
         QTimer.singleShot(1500, lambda: self.btn_copy_mates.setText("复制队友ID"))
         self.give_back_focus()
 
+    def _toggle_avoid_mate(self, raw_name: str, currently_avoid: bool) -> None:
+        if hasattr(self.engine, "set_teammate_tag"):
+            self.engine.set_teammate_tag(raw_name, None if currently_avoid else "避坑")
+            self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _record_outcome(self, won: bool) -> None:
+        if hasattr(self.engine, "record_match_outcome"):
+            self.engine.record_match_outcome(won)
+            self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _sync_mate_actions(self, mates: list[dict], phase: str | None) -> None:
+        sig = (
+            phase,
+            tuple((str(m.get("raw_name") or ""), str(m.get("tag") or "")) for m in mates[:4]),
+        )
+        if sig == getattr(self, "_mate_action_sig", ()):
+            return
+        self._mate_action_sig = sig
+        while self.mate_actions_row.count():
+            item = self.mate_actions_row.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for m in mates[:4]:
+            rn = str(m.get("raw_name") or "")
+            if not rn:
+                continue
+            short = rn.split("#", 1)[0][:6]
+            is_avoid = m.get("tag") == "避坑"
+            btn = QPushButton(f"已避坑:{short}" if is_avoid else f"🚫避坑:{short}")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(f"点击{'取消' if is_avoid else '标记'}「避坑」({rn})，下把再匹配到将在选人界面标红提醒")
+            if is_avoid:
+                btn.setStyleSheet("QPushButton{background:#7f1d1d;color:#fecaca;border:1px solid #f87171;border-radius:4px;padding:1px 5px;font-size:11px}")
+            else:
+                btn.setStyleSheet("QPushButton{padding:1px 5px;font-size:11px}")
+            btn.clicked.connect(lambda _=False, name=rn, av=is_avoid: self._toggle_avoid_mate(name, av))
+            self.mate_actions_row.addWidget(btn)
+        if phase == "ingame" and mates:
+            bw = QPushButton("记胜")
+            bw.setCursor(Qt.PointingHandCursor)
+            bw.setToolTip("记录本局胜利，累计与当前队友的本地同队胜率")
+            bw.setStyleSheet("QPushButton{padding:1px 5px;font-size:11px;color:#86efac}")
+            bw.clicked.connect(lambda _=False: self._record_outcome(True))
+            bl_btn = QPushButton("记负")
+            bl_btn.setCursor(Qt.PointingHandCursor)
+            bl_btn.setToolTip("记录本局失败，累计与当前队友的本地同队胜率")
+            bl_btn.setStyleSheet("QPushButton{padding:1px 5px;font-size:11px;color:#fca5a5}")
+            bl_btn.clicked.connect(lambda _=False: self._record_outcome(False))
+            self.mate_actions_row.addWidget(bw)
+            self.mate_actions_row.addWidget(bl_btn)
+        self.mate_actions_row.addStretch(1)
+
     def set_bg(self, level: str, shown: bool = True) -> None:
         """详情的背景（见 Overlay.apply_bg）。shown：详情里显示「背景」按钮。"""
         self.bg_level = level
@@ -1340,6 +1496,35 @@ class ControlPanel(QWidget):
         enemies = snap.get("enemies") or {}
         heroes = enemies.get("heroes") or []
         prof = enemies.get("profile") or {}
+        opening = enemies.get("opening_analysis") or {}
+        lines: list[str] = []
+
+        # 1) 我方实时阵容（来自选人继承 / 加载页 / Tab 记分板）
+        ally_names = list(opening.get("ally_names") or ())
+        if not ally_names:
+            heroes_map = getattr(getattr(self.engine, "store", None), "heroes", None) or {}
+            ally_ids = [str(x) for x in (snap.get("allies") or ()) if x]
+            ally_names = [str((heroes_map.get(aid) or {}).get("name") or aid) for aid in ally_ids[:5]]
+        if ally_names:
+            a_names_html = "/".join(escape(n) for n in ally_names[:5])
+            a_role = opening.get("ally_role_text") or ""
+            a_role_html = f" <span style='color:#6ee7b7'>[{escape(a_role)}]</span>" if a_role else ""
+            a_adv = opening.get("ally_advantage") or []
+            a_adv_html = ""
+            if a_adv and a_adv[0].get("fed"):
+                aa = a_adv[0]
+                akda = f"({aa['kda']})" if aa.get("kda") else ""
+                a_adv_html = f" <span style='color:#4ade80'>★优势:{escape(aa['name'])}{escape(akda)}</span>"
+            lines.append(
+                f"<span style='color:#34d399'><b>我方({len(ally_names)})</b></span>：{a_names_html}{a_role_html}{a_adv_html}"
+            )
+
+        # 2) 敌方实时阵容 + 来源标注（加载页 / Tab实时 / 手动）
+        src_map = {"scoreboard_ocr": "Tab实时", "loading_ocr": "加载页", "manual": "手动"}
+        src_lbl = src_map.get(str(enemies.get("source") or ""), "")
+        if opening.get("live_updated"):
+            src_lbl = "Tab实时"
+        src_html = f" <span style='color:#64748b'>[{src_lbl}]</span>" if src_lbl else ""
         if heroes:
             names = "/".join(escape(h.get("name") or str(h["hero_id"])) for h in heroes[:5])
             tags = " ".join(f"<span style='color:#fbbf24'>[{escape(t)}]</span>" for t in (prof.get("tags") or ())[:3])
@@ -1349,11 +1534,20 @@ class ControlPanel(QWidget):
                 a0 = adv[0]
                 kda_p = f"({a0['kda']})" if a0.get("kda") else ""
                 adv_html = f" <span style='color:#fca5a5'>⚠优势:{escape(a0['name'])}{escape(kda_p)}</span>"
-            self.enemy_summary_label.setText(
-                f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}{adv_html}".strip()
+            lines.append(
+                f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}{adv_html}{src_html}".strip()
             )
+            sum_line = str(opening.get("summary_line") or "").strip()
+            if sum_line:
+                lines.append(
+                    f"<span style='color:#fcd34d'><b>双边分析（规则·非统计）</b>：{escape(sum_line)}</span>"
+                )
+            if not opening.get("live_updated") and snap.get("phase") == "ingame":
+                lines.append("<span style='color:#94a3b8'>提示：按 Tab 可实时刷新双方装备与发育优势</span>")
         else:
-            self.enemy_summary_label.setText("<span style='color:#94a3b8'>敌方阵容：按 Tab 自动扫或点右侧设置</span>")
+            lines.append("<span style='color:#94a3b8'>敌方阵容：加载页自动识别 / 局中按 Tab 实时刷新双方，或点右侧设置</span>")
+
+        self.enemy_summary_label.setText("<br>".join(lines))
         sig = tuple(str(h["hero_id"]) for h in heroes)
         if sig != getattr(self, "_enemy_chip_sig", ()):
             self._enemy_chip_sig = sig
@@ -1431,12 +1625,13 @@ class ControlPanel(QWidget):
             self._reveal_until = 0.0
         if not foreground:
             return False
+        st_s = snap.get("settings") or {}
         if (
             self.expanded
             or (snap.get("offer") and snap.get("evaluation"))
             or self.pinned()
-            or snap.get("settings", {}).get("overlay_pin_button") is True
-            or snap.get("settings", {}).get("overlay_pin_panel") is True
+            or st_s.get("overlay_pin_button", getattr(self.engine.settings, "overlay_pin_button", True)) is True
+            or st_s.get("overlay_pin_panel", getattr(self.engine.settings, "overlay_pin_panel", True)) is True
             or bool((snap.get("shop") or {}).get("open"))
         ):
             return True
@@ -1549,7 +1744,7 @@ class ControlPanel(QWidget):
             and not self._typing()
             and not on_panel
             and not getattr(self, "_pinned_panel", False)
-            and not snap.get("settings", {}).get("overlay_pin_panel", False)
+            and not (snap.get("settings") or {}).get("overlay_pin_panel", getattr(self.engine.settings, "overlay_pin_panel", True))
         ):
             self.toggle()
         log.info("%s，游戏按钮不再固定显示", why)
@@ -1576,12 +1771,16 @@ class ControlPanel(QWidget):
                 log.debug("选英雄：认出英雄 %s，浮窗自动展开", hid)
                 self.toggle()
                 self._auto_opened = True
-        pin_panel_on = snap.get("settings", {}).get("overlay_pin_panel", False) is True
+        st_s = snap.get("settings") or {}
+        pin_panel_on = st_s.get("overlay_pin_panel", getattr(self.engine.settings, "overlay_pin_panel", True)) is True
         if pin_panel_on != getattr(self, "_pinned_panel", False):
             self.set_pinned_panel(pin_panel_on)
-        if pin_panel_on and snap.get("phase") == "ingame" and not self.expanded and not getattr(self, "_pin_panel_opened", False):
-            self._pin_panel_opened = True
-            self.toggle()
+        if pin_panel_on and snap.get("phase") == "ingame":
+            if self.expanded:
+                self._pin_panel_opened = True
+            elif not getattr(self, "_pin_panel_opened", False):
+                self._pin_panel_opened = True
+                self.toggle()
         elif snap.get("phase") != "ingame":
             self._pin_panel_opened = False
         if not self.expanded:
@@ -1623,8 +1822,12 @@ class ControlPanel(QWidget):
         self._set_candidates(snap.get("candidates") or [])
 
         parts = []
+        self_stats = snap.get("self_stats") or {}
+        if self_stats.get("summary_text"):
+            self_id = escape(str(self_stats.get("riot_id") or "我"))
+            parts.append(f"<span style='color:#7dd3fc'><b>我的战绩({self_id})</b>：{escape(str(self_stats['summary_text']))}</span>")
         cs = snap.get("champ_select")
-        mates = (cs or {}).get("teammates") or []
+        mates = (cs or {}).get("teammates") or snap.get("match_teammates") or []
         mate_names = [m["raw_name"] for m in mates if m.get("raw_name")]
         if mate_names:
             from .. import teammate_profile
@@ -1635,7 +1838,13 @@ class ControlPanel(QWidget):
                 if not rn:
                     continue
                 extra_bits: list[str] = []
-                alert = m.get("alert") or teammate_profile.risk_alert(m.get("summary"), local_tag=m.get("tag"))
+                alert = m.get("alert") or teammate_profile.risk_alert(
+                    m.get("summary"),
+                    local_tag=m.get("tag"),
+                    local_note=str(m.get("note") or ""),
+                    coop_wins=int(m.get("coop_wins") or 0),
+                    coop_losses=int(m.get("coop_losses") or 0),
+                )
                 if alert:
                     col = "#f87171" if alert.get("level") == "high" else "#fbbf24"
                     extra_bits.append(f"<span style='color:{col}'><b>[{escape(str(alert.get('badge') or '⚠ 偏低'))}]</b></span>")
@@ -1644,7 +1853,10 @@ class ControlPanel(QWidget):
                 stxt = m.get("summary_text") or ""
                 if stxt:
                     extra_bits.append(f"<span style='color:#fbbf24'>({escape(stxt)})</span>")
-                elif int(m.get("met_count") or 0) >= 2:
+                cw, cl = int(m.get("coop_wins") or 0), int(m.get("coop_losses") or 0)
+                if cw + cl > 0:
+                    extra_bits.append(f"<span style='color:#c4b5fd'>(同队{cw}胜{cl}负)</span>")
+                elif not stxt and int(m.get("met_count") or 0) >= 2:
                     extra_bits.append(f"<span style='color:#93c5fd'>(同队{int(m['met_count'])}次)</span>")
                 entries.append(escape(rn) + (" " + " ".join(extra_bits) if extra_bits else ""))
             preview = "、".join(entries)
@@ -1653,12 +1865,15 @@ class ControlPanel(QWidget):
             if alerts:
                 a_col = "#f87171" if any(a.get("level") == "high" for a in alerts) else "#fbbf24"
                 a_txt = "；".join(f"{escape(a['raw_name'])}({escape(a['reason'])})" for a in alerts[:2])
-                warn_line = f"<br><span style='color:{a_col}'><b>⚠ 战绩提醒</b>：{a_txt}</span>"
+                warn_head = "🚨 避坑/秒退预警" if any(a.get("dodge_recommended") for a in alerts) else "⚠ 战绩提醒"
+                warn_line = f"<br><span style='color:{a_col}'><b>{warn_head}</b>：{a_txt}</span>"
             self.mate_label.setText(f"<span style='color:#93c5fd'><b>队友({len(mate_names)})</b></span>：{preview}{warn_line}")
+            self._sync_mate_actions(mates, snap.get("phase"))
             if not self.mate_bar.isVisible():
                 self.mate_bar.show()
         else:
             self._mate_names = []
+            self._sync_mate_actions([], snap.get("phase"))
             if self.mate_bar.isVisible():
                 self.mate_bar.hide()
         if cs and (cs.get("bench") or cs.get("cards")):
@@ -1723,8 +1938,8 @@ class ControlPanel(QWidget):
         on = (
             snap.get("phase") == "ingame"
             and st.get("overlay_on_demand", False) is True
-            and not st.get("overlay_pin_button", False)
-            and not st.get("overlay_pin_panel", False)
+            and not st.get("overlay_pin_button", getattr(self.engine.settings, "overlay_pin_button", True))
+            and not st.get("overlay_pin_panel", getattr(self.engine.settings, "overlay_pin_panel", True))
         )
         if name is None:
             first = "<span style='color:#e7c35a'>未识别到英雄，请手动选择</span>"

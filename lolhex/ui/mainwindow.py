@@ -503,9 +503,15 @@ class MainWindow(QMainWindow):
         self.set_teammate_ocr = QCheckBox("选人时识别聊天框队友 ID")
         self.set_teammate_ocr.setChecked(getattr(s, "teammate_ocr", True))
         self.set_teammate_ocr.setToolTip("只截屏读取选人左下角聊天框并提供一键复制，不连接游戏客户端")
+        self.set_lcu_readonly = QCheckBox("本机 LCU 只读查战绩")
+        self.set_lcu_readonly.setChecked(getattr(s, "lcu_readonly_history", True))
+        self.set_lcu_readonly.setToolTip("默认开启：仅通过本机 lockfile 发送 GET 只读查自己和本区队友胜率；绝不做抢英雄/自动接受等任何写操作")
+        self.set_pin_panel = QCheckBox("对局中默认固定展开浮窗面板")
+        self.set_pin_panel.setChecked(getattr(s, "overlay_pin_panel", True))
+        self.set_pin_panel.setToolTip("默认勾选：对局中浮窗面板保持固定展开；取消后离开鼠标 5 秒自动收起")
         self.set_pin_overlay = QCheckBox("对局中常驻显示浮窗小圆球")
-        self.set_pin_overlay.setChecked(getattr(s, "overlay_pin_button", False))
-        self.set_pin_overlay.setToolTip("勾选后对局中右上角小圆球一直可见；不勾则移到角落才浮现")
+        self.set_pin_overlay.setChecked(getattr(s, "overlay_pin_button", True))
+        self.set_pin_overlay.setToolTip("默认勾选：对局中右上角小圆球一直可见；不勾则移到角落才浮现")
         self.set_auto = QCheckBox("开机自动启动")
         self.set_auto.setChecked(autostart.is_enabled())
         self.set_data = QCheckBox("自动获取最新海克斯数据（建议开启）")
@@ -532,17 +538,19 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_shop_overlay, 6, 1)
         g.addWidget(self.set_enemy_rules, 7, 1)
         g.addWidget(self.set_teammate_ocr, 8, 1)
-        g.addWidget(self.set_pin_overlay, 9, 1)
-        g.addWidget(self.set_auto, 10, 1)
-        g.addWidget(self.set_data, 11, 1)
-        g.addWidget(self.set_usage, 12, 1)
-        g.addWidget(self.badge_preview, 5, 2, 7, 1, Qt.AlignTop | Qt.AlignRight)
+        g.addWidget(self.set_lcu_readonly, 9, 1)
+        g.addWidget(self.set_pin_panel, 10, 1)
+        g.addWidget(self.set_pin_overlay, 11, 1)
+        g.addWidget(self.set_auto, 12, 1)
+        g.addWidget(self.set_data, 13, 1)
+        g.addWidget(self.set_usage, 14, 1)
+        g.addWidget(self.badge_preview, 5, 2, 9, 1, Qt.AlignTop | Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
         for combo in (self.set_lang, self.set_corner, self.set_badge):
             combo.currentIndexChanged.connect(self._settings_edited)
         self.set_theme.currentIndexChanged.connect(self._theme_edited)
-        for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_pin_overlay, self.set_data, self.set_usage):
+        for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_lcu_readonly, self.set_pin_panel, self.set_pin_overlay, self.set_data, self.set_usage):
             box.toggled.connect(self._settings_edited)
         self.set_auto.toggled.connect(self._autostart_edited)
         self.set_hotkey.keySequenceChanged.connect(self._hotkey_edited)
@@ -558,11 +566,11 @@ class MainWindow(QMainWindow):
         self.btn_rank.clicked.connect(self._query_rank)
         rrow.addWidget(self.rank_input, 1)
         rrow.addWidget(self.btn_rank)
-        g.addWidget(label("我的水平"), 13, 0)
-        g.addLayout(rrow, 13, 1, 1, 2)
+        g.addWidget(label("我的水平"), 15, 0)
+        g.addLayout(rrow, 15, 1, 1, 2)
         self.rank_result = QLabel()
         self.rank_result.setWordWrap(True)
-        g.addWidget(self.rank_result, 14, 1, 1, 2)
+        g.addWidget(self.rank_result, 16, 1, 1, 2)
         self._show_rank(s.my_rank)
         self._rank_worker = None
         outer.addStretch(1)
@@ -933,6 +941,8 @@ class MainWindow(QMainWindow):
             pairs.append((self.set_enemy_rules, lambda w: w.setChecked(getattr(s, "enemy_rules", True))))
         if hasattr(self, "set_teammate_ocr"):
             pairs.append((self.set_teammate_ocr, lambda w: w.setChecked(getattr(s, "teammate_ocr", True))))
+        if hasattr(self, "set_lcu_readonly"):
+            pairs.append((self.set_lcu_readonly, lambda w: w.setChecked(getattr(s, "lcu_readonly_history", True))))
         for w, fn in pairs:
             old = w.blockSignals(True)
             try:
@@ -1050,6 +1060,8 @@ class MainWindow(QMainWindow):
     def _pin_panel_toggled(self, on: bool) -> None:
         """详情里点了「📌 固定」：展开面板常驻右上角不自动收起，并同步保存。"""
         self.engine.settings.set_by_user("overlay_pin_panel", bool(on))
+        if hasattr(self, "set_pin_panel"):
+            _set_checked_quietly(self.set_pin_panel, bool(on))
         if on:
             self.engine.settings.set_by_user("overlay_pin_button", True)
             if hasattr(self, "set_pin_overlay"):
@@ -1091,6 +1103,19 @@ class MainWindow(QMainWindow):
             s.set_by_user("enemy_rules", self.set_enemy_rules.isChecked())
         if hasattr(self, "set_teammate_ocr"):
             s.set_by_user("teammate_ocr", self.set_teammate_ocr.isChecked())
+        if hasattr(self, "set_lcu_readonly"):
+            s.set_by_user("lcu_readonly_history", self.set_lcu_readonly.isChecked())
+        if hasattr(self, "set_pin_panel"):
+            panel_on = self.set_pin_panel.isChecked()
+            s.set_by_user("overlay_pin_panel", panel_on)
+            panel = getattr(self.overlay, "panel", None)
+            if hasattr(panel, "set_pinned_panel"):
+                panel.set_pinned_panel(panel_on)
+            if panel_on and hasattr(self, "set_pin_overlay") and not self.set_pin_overlay.isChecked():
+                _set_checked_quietly(self.set_pin_overlay, True)
+                s.set_by_user("overlay_pin_button", True)
+                if hasattr(panel, "set_pinned_ball"):
+                    panel.set_pinned_ball(True)
         if hasattr(self, "set_pin_overlay"):
             pin_on = self.set_pin_overlay.isChecked()
             s.set_by_user("overlay_pin_button", pin_on)

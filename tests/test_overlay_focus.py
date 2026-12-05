@@ -15,7 +15,8 @@ from PySide6.QtCore import QPoint  # noqa: E402
 class FakeEngine:
     def __init__(self):
         self.store = SimpleNamespace(heroes={}, resolve_hero=lambda key: {"提莫": "17"}.get(key))
-        self.settings = SimpleNamespace(nas_url="")
+        # 本文件测试取消固定后的自动收起行为
+        self.settings = SimpleNamespace(nas_url="", overlay_pin_panel=False, overlay_pin_button=False)
         self.icons = None
         self.picked = []
 

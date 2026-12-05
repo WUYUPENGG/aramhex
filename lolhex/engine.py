@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cloud, i18n, item_rules, recommend, team_comp, teammate_profile
+from . import cloud, i18n, item_rules, lcu_readonly, recommend, team_comp, teammate_profile
 from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore
@@ -172,6 +172,8 @@ class Engine:
             "vision": {"status": "idle", "calibrated": False, "last_scan": None, "blank": False},
             "offer": None, "evaluation": None,
             "champ_select": None,  # {"bench": [...], "team": [...], "teammates"?: [...]}，每项带胜率和排名
+            "match_teammates": [], # 本局队友列表（跨选人→局内保留，供局内一键标记避坑/记本局胜负）
+            "self_stats": None,    # 本机只读 LCU 读取的当前账号近期大乱斗胜率摘要
             "allies": [],          # 加载页/记分板识别的我方 5 人 ID（供阶段一开局双边阵容分析）
             "enemies": None,       # 模块 C/C2：敌方 5 人、定位画像、开局双边分析与记分板动态威胁
             "scoreboard": None,    # 模块 C2：Tab 记分板跨帧聚合快照（双方头像/装备/敌方 KDA）
@@ -216,14 +218,16 @@ class Engine:
             "show_winrate": getattr(st, "show_winrate", True),
             "badge_position": getattr(st, "badge_position", "top"),
             "overlay_on_demand": getattr(st, "overlay_on_demand", True),
-            "overlay_pin_button": getattr(st, "overlay_pin_button", False),
-            "overlay_pin_panel": getattr(st, "overlay_pin_panel", False),
+            "overlay_pin_button": getattr(st, "overlay_pin_button", True),
+            "overlay_pin_panel": getattr(st, "overlay_pin_panel", True),
             "game_lang": getattr(st, "game_lang", "zh_CN"),
             "theme_mode": getattr(st, "theme_mode", "system"),
             "ui_preset": getattr(st, "ui_preset", "liquid"),
             "shop_overlay": getattr(st, "shop_overlay", True),
             "enemy_rules": getattr(st, "enemy_rules", True),
             "teammate_ocr": getattr(st, "teammate_ocr", True),
+            "lcu_readonly_history": getattr(st, "lcu_readonly_history", True),
+            "lcu_client_dir": getattr(st, "lcu_client_dir", ""),
             "teammate_api_configured": bool(teammate_profile.configured_endpoint(st)),
             "overlay_opacity": getattr(st, "overlay_opacity", 85),
             "overlay_scale": getattr(st, "overlay_scale", 1.0),
@@ -410,6 +414,7 @@ class Engine:
                         ally_ids,
                         [e["hero_id"] for e in entries],
                         enemies_profile=profile,
+                        scoreboard=sb_obj,
                     )
                     if opening is not None:
                         profile["opening_analysis"] = opening
@@ -483,8 +488,16 @@ class Engine:
         with self._lock:
             self.state["scoreboard"] = snap
             sb_allies = [str(x) for x in (snap.get("ally_ids") or ()) if x]
-            if len(sb_allies) > len(self.state.get("allies") or ()):
-                self.state["allies"] = sb_allies[:5]
+            if sb_allies:
+                cur_allies = [str(x) for x in (self.state.get("allies") or ()) if x]
+                if len(sb_allies) >= len(cur_allies):
+                    self.state["allies"] = sb_allies[:5]
+                else:
+                    merged_allies = list(cur_allies)
+                    for hid in sb_allies:
+                        if hid not in merged_allies and len(merged_allies) < 5:
+                            merged_allies.append(hid)
+                    self.state["allies"] = merged_allies[:5]
         enemy_rows = snap.get("enemies") or []
         if any(isinstance(r, dict) and r.get("hero_id") for r in enemy_rows):
             self.set_enemies(
@@ -494,6 +507,15 @@ class Engine:
                 slot_entries=enemy_rows,
                 require_scoreboard_confirm=True,
             )
+        elif self.state.get("enemies"):
+            # 敌方已在加载页/手动确认，按 Tab 补齐我方实时数据时同步刷新双边态势
+            existing_ids = [str(h["hero_id"]) for h in ((self.state.get("enemies") or {}).get("heroes") or ()) if h.get("hero_id")]
+            if existing_ids:
+                self.set_enemies(
+                    existing_ids,
+                    source=(self.state.get("enemies") or {}).get("source") or "loading_ocr",
+                    scoreboard=snap,
+                )
         return snap
 
     def rescan_teammates(self) -> None:
@@ -535,8 +557,117 @@ class Engine:
             self._teammate_notebook = nb
         return nb
 
+    def _lcu(self) -> lcu_readonly.ReadOnlyLCUClient:
+        cli = getattr(self, "_lcu_client", None)
+        cdir = str(getattr(self.settings, "lcu_client_dir", "") or "")
+        if cli is None:
+            cli = lcu_readonly.ReadOnlyLCUClient(client_dir=cdir)
+            self._lcu_client = cli
+        else:
+            cli.set_client_dir(cdir)
+        return cli
+
+    def _merge_teammate_entries(self, base: list[dict], extra: list[dict]) -> list[dict]:
+        """合并 OCR 与本机只读 LCU 的队友列表（按 normalize_id 去重，保留更完整摘要与来源）。"""
+        by_key: dict[str, dict] = {}
+        order: list[str] = []
+        for entry in (*(base or ()), *(extra or ())):
+            if not isinstance(entry, dict):
+                continue
+            raw = str(entry.get("raw_name") or "").strip()
+            key = teammate_profile.normalize_id(raw)
+            if not key:
+                continue
+            prev = by_key.get(key)
+            if prev is None:
+                by_key[key] = {**entry, "raw_name": raw}
+                order.append(key)
+            else:
+                merged = {**prev}
+                if entry.get("source") == "lcu_readonly":
+                    merged["raw_name"] = raw
+                    merged["source"] = "lcu_readonly"
+                if entry.get("puuid"):
+                    merged["puuid"] = entry["puuid"]
+                if entry.get("summary") is not None:
+                    merged["summary"] = entry["summary"]
+                if entry.get("history_status"):
+                    merged["history_status"] = entry["history_status"]
+                by_key[key] = merged
+        return [by_key[k] for k in order[:4]]
+
+    def sync_lcu_self(self, *, force: bool = False) -> dict | None:
+        """通过本机只读 LCU 读取当前登录账号的近期大乱斗胜率摘要。"""
+        if not getattr(self.settings, "lcu_readonly_history", True):
+            return None
+        heroes_map = getattr(getattr(self, "store", None), "heroes", None) or {}
+        prof = self._lcu().fetch_self_profile(heroes_map=heroes_map, force=force)
+        if prof is not None:
+            self._set(self_stats=prof)
+        return prof
+
+    def sync_lcu_champ_select_teammates(self, *, force: bool = False) -> list[dict] | None:
+        """通过本机只读 LCU 拉取选人同队 4 名队友及本区近期战绩，并与本地避坑/同队记忆合并。"""
+        if not getattr(self.settings, "lcu_readonly_history", True):
+            return None
+        heroes_map = getattr(getattr(self, "store", None), "heroes", None) or {}
+        lcu_mates = self._lcu().fetch_champ_select_teammates(heroes_map=heroes_map)
+        if not lcu_mates:
+            return None
+        nb = self._notebook()
+        nb.record_seen(
+            [m["raw_name"] for m in lcu_mates if m.get("raw_name")],
+            session_id=getattr(self, "_match_session_id", 1),
+        )
+        for m in lcu_mates:
+            if m.get("summary") is not None:
+                nb.store_summary(m["raw_name"], m["summary"])
+        with self._lock:
+            cs = self.state.get("champ_select")
+            existing = list((cs or {}).get("teammates") or ())
+            merged = self._merge_teammate_entries(existing, lcu_mates)
+            enriched = nb.enrich(merged)
+            self.state["match_teammates"] = enriched
+            if isinstance(cs, dict):
+                self.state["champ_select"] = {
+                    **cs,
+                    "teammates": enriched,
+                    "teammates_status": "lcu_readonly",
+                }
+        return enriched
+
+    def _schedule_lcu_poll(self, *, in_champ_select: bool) -> None:
+        """在客户端前台时后台轻量只读轮询 LCU（不阻塞主扫描线程，绝不写客户端）。"""
+        if not getattr(self.settings, "lcu_readonly_history", True):
+            return
+        now = time.monotonic()
+        want_self = (now - getattr(self, "_last_lcu_self_at", 0.0)) >= 120.0
+        want_cs = in_champ_select and (now - getattr(self, "_last_lcu_cs_at", 0.0)) >= 3.5
+        if not want_self and not want_cs:
+            return
+        if getattr(self, "_lcu_busy", False):
+            return
+        self._lcu_busy = True
+        if want_self:
+            self._last_lcu_self_at = now
+        if want_cs:
+            self._last_lcu_cs_at = now
+
+        def _worker() -> None:
+            try:
+                if want_self:
+                    self.sync_lcu_self()
+                if want_cs:
+                    self.sync_lcu_champ_select_teammates()
+            except Exception:
+                log.debug("本机只读 LCU 查询跳过", exc_info=True)
+            finally:
+                self._lcu_busy = False
+
+        threading.Thread(target=_worker, name="lcu_readonly_poll", daemon=True).start()
+
     def set_teammate_tag(self, raw_name: str, tag: str | None) -> dict:
-        """为识别到的队友打本机快捷标签（纯离线保存），并同步刷新当前 champ_select 名片。"""
+        """为识别到的队友打本机快捷标签（如「避坑」/「稳/大腿」，纯离线保存），并同步刷新当前名片。"""
         info = self._notebook().set_tag(raw_name, tag)
         with self._lock:
             cs = self.state.get("champ_select")
@@ -545,7 +676,43 @@ class Engine:
                     **cs,
                     "teammates": self._notebook().enrich(cs["teammates"]),
                 }
+            if self.state.get("match_teammates"):
+                self.state["match_teammates"] = self._notebook().enrich(self.state["match_teammates"])
         return info
+
+    def set_teammate_note(self, raw_name: str, note: str) -> dict:
+        """为队友写本机避坑/备注说明，并刷新当前名片预警。"""
+        info = self._notebook().set_note(raw_name, note)
+        with self._lock:
+            cs = self.state.get("champ_select")
+            if isinstance(cs, dict) and cs.get("teammates"):
+                self.state["champ_select"] = {
+                    **cs,
+                    "teammates": self._notebook().enrich(cs["teammates"]),
+                }
+            if self.state.get("match_teammates"):
+                self.state["match_teammates"] = self._notebook().enrich(self.state["match_teammates"])
+        return info
+
+    def record_match_outcome(self, won: bool) -> int:
+        """登记本局胜负，累计本机同队队友胜率（供下把重逢避坑预警使用）。"""
+        with self._lock:
+            mates = list(self.state.get("match_teammates") or ())
+            if not mates:
+                mates = list(((self.state.get("champ_select") or {}).get("teammates") or ()))
+            names = [str(m.get("raw_name") or "") for m in mates if isinstance(m, dict) and m.get("raw_name")]
+        updated = self._notebook().record_match_result(names, won=bool(won))
+        if updated:
+            with self._lock:
+                cs = self.state.get("champ_select")
+                if isinstance(cs, dict) and cs.get("teammates"):
+                    self.state["champ_select"] = {
+                        **cs,
+                        "teammates": self._notebook().enrich(cs["teammates"]),
+                    }
+                if self.state.get("match_teammates"):
+                    self.state["match_teammates"] = self._notebook().enrich(self.state["match_teammates"])
+        return updated
 
     def update_teammate_summary(self, raw_name: str, payload: dict | None) -> dict | None:
         """写入单个队友的结构化战绩摘要（来自可选外部查询源）并刷新名片状态。"""
@@ -636,12 +803,18 @@ class Engine:
         return True
 
     def refresh_teammate_summaries(self, *, force: bool = True) -> bool:
-        """用户点击「手动查战绩」时按本机配置的外部源拉取当前队友摘要；未配置端点返回 False。"""
+        """用户点击「手动查战绩」时优先走本机只读 LCU，未连上再走显式配置的外部接口。"""
+        ran_lcu = False
+        if getattr(self.settings, "lcu_readonly_history", True):
+            self.sync_lcu_self(force=force)
+            if self.sync_lcu_champ_select_teammates(force=force):
+                ran_lcu = True
         cs = self.state.get("champ_select") or {}
         mates = [m for m in (cs.get("teammates") or ()) if isinstance(m, dict) and m.get("raw_name")]
         if not mates:
-            return False
-        return self._schedule_teammate_summaries(mates, force=force)
+            return ran_lcu
+        ran_ext = self._schedule_teammate_summaries(mates, force=force)
+        return ran_lcu or ran_ext
 
     def scan_teammates(self, img, detect=None, memo=None) -> tuple[list[dict], str]:
         """模块 E1/E2：读取选人界面左下角聊天框队友 ID，并附加本机标签、同队次数与可选外部摘要。"""
@@ -1501,15 +1674,33 @@ class Engine:
         if prev == "ingame" and phase != "ingame":
             self._on_game_end()
         if phase != "client" and self.state["champ_select"]:
+            if phase == "ingame":
+                cs_obj = self.state.get("champ_select") or {}
+                if not self.state.get("allies"):
+                    cs_team = [
+                        str(s["hero_id"])
+                        for s in (cs_obj.get("team") or ())
+                        if isinstance(s, dict) and s.get("hero_id")
+                    ]
+                    if not cs_team:
+                        cs_team = list(getattr(self, "_last_cs_allies", None) or ())
+                    if cs_team:
+                        self._set(allies=cs_team[:5])
+                if cs_obj.get("teammates") and not self.state.get("match_teammates"):
+                    self._set(match_teammates=list(cs_obj["teammates"]))
             self._set(champ_select=None)
+        elif phase == "ingame" and not self.state.get("allies") and getattr(self, "_last_cs_allies", None):
+            self._set(allies=list(self._last_cs_allies[:5]))
 
         if phase == "ingame":
             return 2.0
         if phase == "client" and win.is_foreground(client):
             self._champ_select_scan(client)
+            self._schedule_lcu_poll(in_champ_select=bool(self.state.get("champ_select")))
             # 画面没变的位置直接复用上次结果，所以可以扫得很勤
             return (0.5 if self.state["champ_select"] else 1.0) * self.settings.speed_factor
         if phase == "client":
+            self._schedule_lcu_poll(in_champ_select=bool(self.state.get("champ_select")))
             return 1.0  # 客户端切到后台：只查窗口不截图，切回来 1 秒内恢复
         return 3.0
 
@@ -1556,9 +1747,22 @@ class Engine:
                 log.info("选英雄：新的一把，清掉上一把的英雄")
                 self._clear_selection()
             self._cs_last_seen, self._cs_gone_since = now, None
+        if isinstance(cs, dict):
+            prev_mates = list(((self.state.get("champ_select") or {}).get("teammates") or ()))
+            cur_mates = list(cs.get("teammates") or ())
+            lcu_prev = [m for m in prev_mates if isinstance(m, dict) and m.get("source") == "lcu_readonly"]
+            if lcu_prev:
+                merged = self._merge_teammate_entries(cur_mates, lcu_prev)
+                cs = {**cs, "teammates": self._notebook().enrich(merged)}
+            if cs.get("teammates"):
+                self._set(match_teammates=list(cs["teammates"]))
         self._set(champ_select=cs or None)
         if cs is False:  # 不在选英雄界面
             return
+        if isinstance(cs, dict) and cs.get("team"):
+            cs_team = [str(s["hero_id"]) for s in cs["team"] if isinstance(s, dict) and s.get("hero_id")]
+            if cs_team:
+                self._last_cs_allies = cs_team[:5]
         if self._manual_hero:
             return
         if cs and cs.get("mine"):
@@ -1603,12 +1807,23 @@ class Engine:
                     [s["hero_id"] for s in got.get("team") or ()],
                     [s["hero_id"] for s in got.get("bench") or ()],
                     brief_fn=self.hero_brief,
+                    card_ids=[c["hero_id"] for c in (cards or ())],
                 )
                 if comp:
                     cs["team_comp"] = comp
         if cards:
             cs = cs or {"bench": [], "team": [], "mine": None}
             cs["cards"] = [{**c, **self.hero_brief(c["hero_id"])} for c in cards]
+            if not cs.get("team_comp") and cs.get("team"):
+                comp = team_comp.analyze_team_comp(
+                    getattr(self, "store", None),
+                    [s["hero_id"] for s in cs.get("team") or ()],
+                    [s["hero_id"] for s in cs.get("bench") or ()],
+                    brief_fn=self.hero_brief,
+                    card_ids=[c["hero_id"] for c in cards],
+                )
+                if comp:
+                    cs["team_comp"] = comp
         if cs is not None and in_cs and getattr(self.settings, "teammate_ocr", True) and callable(getattr(ocr, "detect", None)):
             mates, m_status = self.scan_teammates(img, detect=ocr.detect, memo=memo)
             cs["teammates"] = mates
@@ -1765,11 +1980,13 @@ class Engine:
             if getattr(self, "_enemy_roster", None) is not None:
                 self._enemy_roster.reset()
             self._shop_memo = None
+            self._last_cs_allies = []
             if getattr(self, "_shop_view_cache", None) is not None:
                 self._shop_view_cache.reset()
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
                               offer=None, evaluation=None,
                               allies=[], enemies=None, scoreboard=None,
+                              match_teammates=[],
                               inventory=empty_inventory_state(),
                               shop=None, picked_augments=[])
 
@@ -1778,6 +1995,7 @@ class Engine:
         if self._detector is not None:
             self._detector.clear_tracking()
         self._cs_memo = None  # 选人缓存按截图尺寸分开存；改过窗口大小的旧尺寸不留到下一局
+        self._last_lcu_self_at = 0.0  # 对局结束后下次回到客户端刷新自己的最新战绩
         log.info("对局结束")
         from .diagnostics import resource_summary
         log.info("运行资源：%s", resource_summary())

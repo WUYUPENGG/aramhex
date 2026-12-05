@@ -1,9 +1,9 @@
-"""模块 E2：选人队友名片、本机标签/同队记忆与可选外部战绩摘要协议。
+"""模块 E2：选人队友名片、本机避坑标签/同队胜负统计、本机 LCU 只读战绩与可选外部摘要协议。
 
-合规与隐私边界：
-- 绝不连接游戏客户端（不连 LCU、不走 2999 端口、不读内存）；
+合规与隐私边界（见 AGENTS.md 第 16 条）：
+- 仅允许可选的本机 LCU 纯只读 GET 战绩查询（见 lcu_readonly.py），绝不写客户端、不碰 2999/SGP/内存；
 - 外部战绩 API 默认关闭（不上传队友 ID），仅当用户显式配置 `ARAMHEX_TEAMMATE_API` 或设置端点时异步查询；
-- 本机标签与同队次数仅持久化在本地 `<app_home>/data/teammates_notes.json`，完全离线。
+- 本机避坑标签、同队胜负与次数仅持久化在本地 `<app_home>/data/teammates_notes.json`，完全离线。
 """
 
 from __future__ import annotations
@@ -23,8 +23,9 @@ from . import rank
 
 log = logging.getLogger(__name__)
 
-QUICK_TAGS: tuple[str, ...] = ("稳/大腿", "C位", "爱玩软辅", "前排", "需留意")
+QUICK_TAGS: tuple[str, ...] = ("避坑", "稳/大腿", "C位", "爱玩软辅", "前排", "需留意")
 TAG_KINDS: dict[str, str] = {
+    "避坑": "bad",
     "稳/大腿": "good",
     "C位": "accent",
     "爱玩软辅": "accent",
@@ -81,10 +82,31 @@ def derive_tags(
     return tags[:4]
 
 
-def risk_alert(summary: dict | None, *, local_tag: str | None = None) -> dict | None:
-    """检测队友近期战绩偏差或本机标记「需留意」，生成醒目但客观的提醒对象。"""
+def risk_alert(
+    summary: dict | None,
+    *,
+    local_tag: str | None = None,
+    local_note: str = "",
+    coop_wins: int = 0,
+    coop_losses: int = 0,
+) -> dict | None:
+    """检测队友避坑标记、近期战绩偏差或本机同队低胜率，生成醒目预警对象（供选人秒退提示）。"""
     reasons: list[str] = []
     severe = False
+    is_avoid = local_tag == "避坑"
+    if is_avoid:
+        severe = True
+        note_clean = (local_note or "").strip()
+        reasons.append(f"本机避坑({note_clean})" if note_clean else "本机标记避坑")
+    coop_games = max(0, int(coop_wins or 0)) + max(0, int(coop_losses or 0))
+    if coop_games >= 2:
+        coop_wr = int(coop_wins or 0) / coop_games
+        if coop_wr <= 0.35:
+            if coop_games >= 3 or int(coop_wins or 0) == 0:
+                severe = True
+            reasons.append(f"同队{int(coop_wins or 0)}胜{int(coop_losses or 0)}负")
+    elif is_avoid and coop_games == 1 and int(coop_losses or 0) == 1:
+        reasons.append("上局同队负")
     if isinstance(summary, dict):
         games = summary.get("games")
         wr = summary.get("win_rate")
@@ -112,25 +134,52 @@ def risk_alert(summary: dict | None, *, local_tag: str | None = None) -> dict | 
     if not reasons:
         return None
     level = "high" if severe else "warn"
-    badge = "⚠ 状态低迷" if severe else ("⚠ 历史需留意" if local_tag == "需留意" and len(reasons) == 1 else "⚠ 战绩偏低")
+    if is_avoid:
+        badge = "🚨 避坑重逢"
+    elif severe:
+        badge = "⚠ 状态低迷"
+    elif local_tag == "需留意" and len(reasons) == 1:
+        badge = "⚠ 历史需留意"
+    else:
+        badge = "⚠ 战绩偏低"
     return {
         "level": level,
         "kind": "bad" if severe else "warn",
         "badge": badge,
+        "dodge_recommended": bool(severe),
         "reason": " · ".join(reasons),
     }
 
 
 def team_alerts(mates: list[dict] | None) -> list[dict]:
-    """提取当前队列里所有命中低战绩/连败/需留意预警的队友列表。"""
+    """提取当前队列里所有命中避坑/低战绩/连败/需留意预警的队友列表（重度预警排最前）。"""
     alerts: list[dict] = []
     for m in mates or ():
         if not isinstance(m, dict):
             continue
-        alert = m.get("alert") or risk_alert(m.get("summary"), local_tag=m.get("tag"))
+        alert = m.get("alert") or risk_alert(
+            m.get("summary"),
+            local_tag=m.get("tag"),
+            local_note=str(m.get("note") or ""),
+            coop_wins=int(m.get("coop_wins") or 0),
+            coop_losses=int(m.get("coop_losses") or 0),
+        )
         if alert:
             alerts.append({"raw_name": m.get("raw_name") or "", **alert})
+    alerts.sort(key=lambda a: (0 if a.get("badge") == "🚨 避坑重逢" else (1 if a.get("level") == "high" else 2)))
     return alerts
+
+
+def dodge_banner_text(mates: list[dict] | None) -> str:
+    """生成选人界面顶部醒目避坑/低胜率预警横幅文案；无预警时返回空串。"""
+    alerts = team_alerts(mates)
+    if not alerts:
+        return ""
+    severe = any(a.get("level") == "high" or a.get("dodge_recommended") for a in alerts)
+    items = "；".join(f"{a['raw_name']}({a['reason']})" for a in alerts[:2])
+    if severe:
+        return f"🚨 避坑预警：{items} — 进局前可考虑秒退"
+    return f"⚠ 队友战绩留意：{items}"
 
 
 def normalize_summary(raw_name: str, payload: dict | None) -> dict | None:
@@ -359,40 +408,86 @@ class TeammateNotebook:
                 return dict(hit[1])
         return None
 
+    def record_match_result(self, names: list[str], won: bool) -> int:
+        """记录本局与这批队友同队的胜负，累计同队胜率；返回更新的队友数。"""
+        today = date.today().isoformat()
+        updated = 0
+        with self._lock:
+            for raw in names or ():
+                key = normalize_id(raw)
+                if not key:
+                    continue
+                rec = self._records.setdefault(
+                    key,
+                    {"met_count": 1, "tag": None, "note": "", "last_seen": today, "wins": 0, "losses": 0},
+                )
+                if won:
+                    rec["wins"] = int(rec.get("wins") or 0) + 1
+                    rec["last_result"] = "win"
+                else:
+                    rec["losses"] = int(rec.get("losses") or 0) + 1
+                    rec["last_result"] = "loss"
+                rec["last_seen"] = today
+                updated += 1
+            if updated:
+                self._save()
+        return updated
+
     def get(self, raw_name: str) -> dict:
         key = normalize_id(raw_name)
         with self._lock:
             rec = self._records.get(key) or {}
             summary = self.get_cached_summary(key)
             tag = rec.get("tag")
+            wins = int(rec.get("wins") or 0)
+            losses = int(rec.get("losses") or 0)
+            coop_games = wins + losses
             return {
                 "tag": tag,
                 "tag_kind": TAG_KINDS.get(tag, "muted") if tag else None,
                 "note": rec.get("note") or "",
                 "met_count": int(rec.get("met_count") or 0),
+                "coop_wins": wins,
+                "coop_losses": losses,
+                "coop_win_rate": round(wins / coop_games, 4) if coop_games else None,
+                "last_result": rec.get("last_result"),
                 "last_seen": rec.get("last_seen"),
                 "lookup_url": external_lookup_url(key),
                 "summary": summary,
             }
 
     def enrich(self, mates: list[dict]) -> list[dict]:
-        """将本机标签、同队次数、一键查战绩链接与已缓存外部摘要合并进队友条目。"""
+        """将本机避坑标签、同队胜负与次数、一键查战绩链接与已缓存/LCU 摘要合并进队友条目。"""
         out: list[dict] = []
         for m in mates or ():
             if not isinstance(m, dict):
                 continue
             raw = m.get("raw_name") or ""
             info = self.get(raw) if raw else {}
-            # 外部摘要已存在时优先用其值；保留条目自身已传入的 summary/tag 以便测试注入
+            # 外部/LCU 摘要已存在时优先用其值；保留条目自身已传入的 summary/tag 以便测试注入
             merged_summary = m.get("summary") or info.get("summary")
             merged_tag = m.get("tag") if m.get("tag") is not None else info.get("tag")
-            alert = m.get("alert") or risk_alert(merged_summary, local_tag=merged_tag)
+            merged_note = m.get("note") if m.get("note") is not None else info.get("note", "")
+            cw = max(int(m.get("coop_wins") or 0), int(info.get("coop_wins") or 0))
+            cl = max(int(m.get("coop_losses") or 0), int(info.get("coop_losses") or 0))
+            cg = cw + cl
+            alert = m.get("alert") or risk_alert(
+                merged_summary,
+                local_tag=merged_tag,
+                local_note=str(merged_note or ""),
+                coop_wins=cw,
+                coop_losses=cl,
+            )
             out.append({
                 **m,
                 "tag": merged_tag,
                 "tag_kind": TAG_KINDS.get(merged_tag, "muted") if merged_tag else info.get("tag_kind"),
-                "note": m.get("note") if m.get("note") is not None else info.get("note", ""),
+                "note": merged_note,
                 "met_count": max(int(m.get("met_count") or 0), int(info.get("met_count") or 0)),
+                "coop_wins": cw,
+                "coop_losses": cl,
+                "coop_win_rate": round(cw / cg, 4) if cg else None,
+                "last_result": m.get("last_result") or info.get("last_result"),
                 "lookup_url": m.get("lookup_url") or info.get("lookup_url") or external_lookup_url(raw),
                 "summary": merged_summary,
                 "summary_text": summary_brief_text(merged_summary),

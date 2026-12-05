@@ -30,7 +30,8 @@ def scene(store, tmp_path, monkeypatch):
     monkeypatch.setattr(window, "is_foreground", lambda hwnd: front[0])
     monkeypatch.setattr(overlay.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(overlay.QCursor, "pos", staticmethod(lambda: cursor[0]))
-    engine = Engine(Settings(overlay_on_demand=True), home=tmp_path, store=store)
+    # 这些测试专门验证取消固定后的按需隐藏行为；默认固定行为另见新策略回归测试
+    engine = Engine(Settings(overlay_on_demand=True, overlay_pin_button=False, overlay_pin_panel=False), home=tmp_path, store=store)
     engine._set(phase="ingame", hero_id="17")
     ov = overlay.Overlay(engine)
     ov.timer.stop()

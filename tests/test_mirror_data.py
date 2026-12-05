@@ -29,7 +29,7 @@ def _mini_dataset(folder: Path, *, patch: str = "16.99", seq: int = 99) -> Path:
         "mode_label": "常规",
         "path": f"patches/{patch}/normal",
         "seq": seq,
-        "snapshot_at": "2026-12-01T09:00:00+08:00",
+        "snapshot_at": "2099-12-01T09:00:00+08:00",
         "bands": False,
         "files": files,
     }

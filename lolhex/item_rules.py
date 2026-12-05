@@ -455,9 +455,10 @@ def analyze_matchup_opening(
     enemy_ids: list[str] | None,
     *,
     enemies_profile: dict | None = None,
+    scoreboard: dict | None = None,
     knowledge: dict | None = None,
 ) -> dict | None:
-    """阶段一：开局双边阵容分析（读取加载页或记分板双方英雄，对比伤害构成、前排厚度与高回复/护盾威胁）。"""
+    """阶段一/二双边阵容与局中实时态势分析（读取加载页或 Tab 记分板双方英雄、装备与 KDA，对比伤害构成、前排厚度与优势核心）。"""
     kb = knowledge if isinstance(knowledge, dict) else load_item_knowledge()
     e_prof_obj = enemies_profile if isinstance(enemies_profile, dict) else enemy_profile(store, enemy_ids, source="loading_ocr", knowledge=kb)
     if not e_prof_obj:
@@ -465,8 +466,51 @@ def analyze_matchup_opening(
     e_prof = e_prof_obj.get("profile") or {}
     a_prof_obj = enemy_profile(store, ally_ids, source="loading_ocr", knowledge=kb) if ally_ids else None
     a_prof = (a_prof_obj or {}).get("profile") or {}
+    heroes_map = getattr(store, "heroes", None) or {}
+
+    def _side_role_text(prof: dict) -> str:
+        if not prof:
+            return ""
+        bits: list[str] = []
+        if prof.get("tank_count"):
+            bits.append(f"{int(prof['tank_count'])}前排")
+        else:
+            bits.append("0前排")
+        if prof.get("ad_count"):
+            bits.append(f"{int(prof['ad_count'])}物")
+        if prof.get("ap_count"):
+            bits.append(f"{int(prof['ap_count'])}法")
+        return "·".join(bits)
+
+    live_updated = bool(isinstance(scoreboard, dict) and scoreboard.get("source") == "scoreboard_ocr")
+    ally_advantage: list[dict] = []
+    if isinstance(scoreboard, dict):
+        for row in scoreboard.get("allies") or ():
+            if not isinstance(row, dict) or not row.get("hero_id"):
+                continue
+            hid = str(row["hero_id"])
+            h = heroes_map.get(hid) or {}
+            kda_vals = row.get("kda")
+            kda_txt = f"{kda_vals[0]}/{kda_vals[1]}/{kda_vals[2]}" if isinstance(kda_vals, list) and len(kda_vals) == 3 else ""
+            t_score = float(row.get("threat_score") or 0.0)
+            fed = bool(row.get("fed"))
+            if fed or t_score >= 4.0:
+                ally_advantage.append({
+                    "hero_id": hid,
+                    "name": h.get("name") or hid,
+                    "kda": kda_txt,
+                    "threat_score": round(t_score, 2),
+                    "fed": fed,
+                    "items_count": len(row.get("items") or ()),
+                })
+        ally_advantage.sort(key=lambda x: (-1 if x["fed"] else 0, -x["threat_score"]))
+    enemy_advantage = list(e_prof.get("advantage_heroes") or ())
 
     key_threats: list[str] = []
+    if enemy_advantage and enemy_advantage[0].get("fed"):
+        e0 = enemy_advantage[0]
+        kda_p = f"({e0['kda']})" if e0.get("kda") else ""
+        key_threats.append(f"敌方核心 {e0['name']}{kda_p} 发育领先，优先针对其伤害补防装")
     for sc in (e_prof.get("triggered_scenarios") or [])[:3]:
         names = "、".join((sc.get("heroes") or [])[:3])
         prefix = f"{sc['label']}（{names}）" if names else sc["label"]
@@ -489,6 +533,10 @@ def analyze_matchup_opening(
             team_notes.append("我方双前排压制力强，拖到中后期团战占优，前排优先性价比双抗成装")
         if e_tank >= 2 and a_tank == 0:
             team_notes.append("敌方多前排且我方缺肉，打团避免硬拼，优先百分比伤害（面具/破败）与风筝")
+    if ally_advantage and ally_advantage[0].get("fed"):
+        a0 = ally_advantage[0]
+        kda_p = f"({a0['kda']})" if a0.get("kda") else ""
+        team_notes.append(f"我方 {a0['name']}{kda_p} 发育领先，团战围绕保核与控场打")
 
     summary_parts: list[str] = []
     if key_threats:
@@ -497,11 +545,21 @@ def analyze_matchup_opening(
         summary_parts.append(team_notes[0])
     summary_line = "；".join(summary_parts) if summary_parts else "双方伤害与前排构成较均衡，按常规高性价比核心顺序出装即可"
 
+    ally_heroes = (a_prof_obj or {}).get("heroes") or []
+    enemy_heroes = e_prof_obj.get("heroes") or []
+
     return {
         "source": "rule",
         "disclaimer": RULE_DISCLAIMER,
-        "ally_count": len((a_prof_obj or {}).get("heroes") or ()),
-        "enemy_count": len(e_prof_obj.get("heroes") or ()),
+        "live_updated": live_updated,
+        "ally_count": len(ally_heroes),
+        "enemy_count": len(enemy_heroes),
+        "ally_names": [h.get("name") or str(h["hero_id"]) for h in ally_heroes[:5]],
+        "enemy_names": [h.get("name") or str(h["hero_id"]) for h in enemy_heroes[:5]],
+        "ally_role_text": _side_role_text(a_prof),
+        "enemy_role_text": _side_role_text(e_prof),
+        "ally_advantage": ally_advantage[:2],
+        "enemy_advantage": enemy_advantage[:2],
         "ally_summary": {
             "ap_count": int(a_prof.get("ap_count") or 0),
             "ad_count": int(a_prof.get("ad_count") or 0),

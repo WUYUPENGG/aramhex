@@ -408,11 +408,13 @@ def test_item_bank_prefers_aram_metadata_ids_and_advances_after_hubris(tmp_path)
     m_ov = bank.classify(overlaid, overlay_fallback=True)
     assert m_ov.sure and m_ov.item_id == "126697"
 
-    # 已出狂妄后自动推进到 #2 死亡之舞（不再停留在 #1）
+    # 已出狂妄后自动推进到核心 #2（不再停留在 #1，兼容版本统计数据更新后 #2 装备变动）
     rec = eng.shop_recommendations("904", owned_items=["3177", "126697"])
     assert rec is not None
     assert rec["build_stage"] == "core_2"
-    assert rec["next_recommended_id"] == "6333"
+    expected_core2 = next(k for k, pos in rec["core_order"].items() if pos == 2)
+    assert expected_core2 != "126697"
+    assert rec["next_recommended_id"] == expected_core2
 
     # 即使传入旧峡谷 ID 6697 或女神泪进化体 3042，也按同源等价识别为已购
     rec_alias = eng.shop_recommendations("904", owned_items=["6697"])

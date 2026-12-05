@@ -63,7 +63,8 @@ def test_missing_hero_panel_stays_open_until_hero_chosen(store, tmp_path, monkey
     from lolhex.ui.overlay import ControlPanel
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(Engine, "_prefetch_hero", lambda *a: None)
-    engine = Engine(Settings(), home=tmp_path, store=store)
+    # 本用例专门验证取消固定面板后：选好英雄前不按 5 秒收起，选好后照常收起
+    engine = Engine(Settings(overlay_pin_panel=False, overlay_pin_button=False), home=tmp_path, store=store)
     panel = ControlPanel(engine)
     monkeypatch.setattr(panel, "_place_body", lambda: None)
     monkeypatch.setattr(panel, "give_back_focus", lambda: None)

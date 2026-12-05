@@ -13,7 +13,8 @@ def panel(store, tmp_path, monkeypatch):
     from lolhex.ui.overlay import ControlPanel
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(Engine, "_prefetch_hero", lambda *a: None)
-    engine = Engine(Settings(), home=tmp_path, store=store)
+    # 该文件专门验证取消固定后「收起后按钮隐藏」的提示文案
+    engine = Engine(Settings(overlay_pin_button=False, overlay_pin_panel=False), home=tmp_path, store=store)
     p = ControlPanel(engine)
     monkeypatch.setattr(p, "_place_body", lambda: None)
     monkeypatch.setattr(p, "give_back_focus", lambda: None)

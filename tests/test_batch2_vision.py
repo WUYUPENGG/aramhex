@@ -544,7 +544,7 @@ def test_teammate_profile_notebook_summary_and_cards(tmp_path, monkeypatch):
         assert w.builds_board._mates_cards_lay.count() == 3
         panel.update_from(eng.snapshot())
         ptxt = panel.mate_label.text()
-        assert "⚠ 战绩提醒" in ptxt
+        assert "🚨 避坑/秒退预警" in ptxt or "⚠ 战绩提醒" in ptxt
         assert "生气了吗没有啊#61717" in ptxt
         assert "35%" in ptxt and "4连败" in ptxt
     finally:
@@ -583,6 +583,7 @@ def test_shop_close_clears_immediately_and_overlay_pin_button_and_b1_token(tmp_p
     eng._set(phase="ingame")
     eng.settings.overlay_on_demand = True
     eng.settings.overlay_pin_button = False
+    eng.settings.overlay_pin_panel = False
     panel = ControlPanel(eng)
     try:
         panel._pin_over = True
@@ -784,6 +785,157 @@ def test_shop_anti_flicker_nav_hint_and_control_panel_pin_and_enemies(tmp_path, 
         # 点击清空
         panel._clear_enemies()
         assert eng.snapshot()["enemies"] is None
+    finally:
+        panel.close()
+        panel.deleteLater()
+        eng.stop()
+        app.processEvents()
+
+
+def test_default_pinned_overlay_policy_and_config_migration(tmp_path):
+    """新策略：浮窗面板与小圆球默认固定；老版本未手改的 config 自动迁移为固定，用户手关则保留。"""
+    import json
+
+    s_default = Settings()
+    assert s_default.overlay_pin_panel is True
+    assert s_default.overlay_pin_button is True
+
+    # 老配置（user_set 中没有手改过 pin）→ 自动升级为 True
+    old_cfg = tmp_path / "old_config.json"
+    old_cfg.write_text(
+        json.dumps({"overlay_pin_panel": False, "overlay_pin_button": False, "user_set": ["badge_position"]}),
+        encoding="utf-8",
+    )
+    migrated = Settings.load(old_cfg)
+    assert migrated.overlay_pin_panel is True
+    assert migrated.overlay_pin_button is True
+
+    # 用户明确手动取消固定（在 user_set 中）→ 尊重用户选择保持 False
+    user_cfg = tmp_path / "user_config.json"
+    user_cfg.write_text(
+        json.dumps({
+            "overlay_pin_panel": False,
+            "overlay_pin_button": False,
+            "user_set": ["overlay_pin_panel", "overlay_pin_button"],
+        }),
+        encoding="utf-8",
+    )
+    kept = Settings.load(user_cfg)
+    assert kept.overlay_pin_panel is False
+    assert kept.overlay_pin_button is False
+
+
+def test_champ_select_too_many_marksmen_mages_and_banner_paint(tmp_path):
+    """选人界面检测全射手/射手过多、全法师/法师过多、均衡构成，并在选人悬浮层直接绘制阵容诊断横幅。"""
+    PySide6 = pytest.importorskip("PySide6.QtWidgets")
+    from PySide6.QtGui import QImage
+    from lolhex import team_comp
+    from lolhex.ui.overlay import ChampSelectLayer, champ_select_summary
+
+    app = PySide6.QApplication.instance() or PySide6.QApplication([])
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+
+    # 1) 3 射手 + 1 法师（有法伤，不触发 all_ad，但必须触发射手过多 + 缺前排，推荐备选池前排奥恩 516）
+    comp_adc = team_comp.analyze_team_comp(eng.store, ["51", "67", "222", "99"], ["516", "103"], brief_fn=eng.hero_brief)
+    assert comp_adc is not None
+    codes_adc = {i["code"] for i in comp_adc["issues"]}
+    assert "too_many_marksmen" in codes_adc and "no_frontline" in codes_adc
+    assert any(p["hero_id"] == "516" and "补前排" in p["reason"] for p in comp_adc["bench_picks"])
+    assert "射手过多" in comp_adc["banner_text"]
+
+    # 2) 3 法师 + 1 战士（有物伤，不触发 all_ap，但必须触发法师过多）
+    comp_mage = team_comp.analyze_team_comp(eng.store, ["99", "103", "63", "157"], ["516", "51"], brief_fn=eng.hero_brief)
+    assert comp_mage is not None
+    assert any(i["code"] == "too_many_mages" for i in comp_mage["issues"])
+    assert "法师过多" in comp_mage["banner_text"]
+
+    # 3) 均衡阵容（坦克 + 战士 + 射手 + 法师）→ balanced=True，仍有清晰构成横幅
+    comp_ok = team_comp.analyze_team_comp(eng.store, ["516", "157", "51", "99"], ["103"], brief_fn=eng.hero_brief)
+    assert comp_ok is not None and comp_ok["balanced"] is True
+    assert comp_ok["summary"] == ""
+    assert "阵容较均衡" in comp_ok["banner_text"]
+    assert "阵容较均衡" in champ_select_summary({"team": [], "bench": [], "team_comp": comp_ok})
+
+    # 4) ChampSelectLayer 在选人画面直接渲染阵容诊断横幅
+    layer = ChampSelectLayer()
+    try:
+        layer.resize(1280, 720)
+        layer.cs = {
+            "team": [{"hero_id": "51", "win": 0.52, "grade": "A", "rank": 20, "total": 173, "box": (60, 110, 115, 165)}],
+            "bench": [{"hero_id": "516", "win": 0.53, "grade": "S", "box": (360, 12, 408, 60)}],
+            "mine": "51",
+            "team_comp": comp_adc,
+        }
+        img = QImage(1280, 720, QImage.Format_ARGB32)
+        img.fill(0)
+        layer.render(img)
+    finally:
+        from lolhex.vision import window
+        layer.cs = None
+        layer.close()
+        layer.deleteLater()
+        eng.stop()
+        app.processEvents()
+        with window._drawn_lock:
+            window._drawn.pop("ChampSelectLayer", None)
+
+
+def test_bilateral_live_scoreboard_kda_and_overlay_display(tmp_path):
+    """局内 Tab 记分板实时识别双方英雄+装备+双方 KDA，并同步展示我方/敌方双边实时阵容与对局建议。"""
+    PySide6 = pytest.importorskip("PySide6.QtWidgets")
+    from lolhex.ui.overlay import ControlPanel
+    from lolhex.vision import scoreboard as sb_mod
+
+    app = PySide6.QApplication.instance() or PySide6.QApplication([])
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("103")
+    eng._ensure_item_bank()
+    eng._ensure_hero_bank()
+    bundled_h = portraits.hero_icons()
+    raw_items = bundled_icons().get("item") or {}
+
+    ally_ids = ["103", "67", "51", "222", "157"]
+    enemy_ids = ["516", "36", "99", "63", "112"]
+
+    frame = np.full((1080, 1920, 3), (120, 120, 120), np.uint8)
+    hx0, hy0, hx1, hy1 = shop.resolve_box(sb_mod.DEFAULT_LAYOUT.header_box, 1920, 1080, anchor="center")
+    frame[hy0:hy1, hx0:hx1] = (43, 33, 14)
+    for hid, box in zip(ally_ids, sb_mod.DEFAULT_LAYOUT.ally_portraits):
+        icon = cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame, icon, box, anchor="center")
+    for hid, box in zip(enemy_ids, sb_mod.DEFAULT_LAYOUT.enemy_portraits):
+        icon = cv2.imdecode(np.frombuffer(bundled_h[eng.store.heroes[hid]["alias"]], np.uint8), cv2.IMREAD_COLOR)
+        _paste_resolved(frame, icon, box, anchor="center")
+    # 双方各放 1 件装备便于验证
+    item_png = cv2.imdecode(np.frombuffer(base64.b64decode(raw_items["3089"]), np.uint8), cv2.IMREAD_COLOR)
+    _paste_resolved(frame, item_png, sb_mod.DEFAULT_LAYOUT.enemy_items[2][0], anchor="center")
+    _paste_resolved(frame, item_png, sb_mod.DEFAULT_LAYOUT.ally_items[0][0], anchor="center")
+
+    # 前 5 个给敌方，后 5 个给我方（双方 KDA 同时读取）
+    kdas = iter(["2/4/5", "8/1/12", "3/3/6", "1/5/4", "2/4/7", "10/1/8", "3/4/5", "2/3/6", "1/4/5", "4/3/6"])
+    snap_sb = eng.scan_scoreboard(frame, kda_reader=lambda _c: (next(kdas, ""), 0.99))
+    assert snap_sb is not None
+    assert snap_sb["allies"][0]["kda"] == [10, 1, 8] and snap_sb["allies"][0]["fed"] is True
+    assert snap_sb["enemies"][1]["kda"] == [8, 1, 12] and snap_sb["enemies"][1]["fed"] is True
+
+    st = eng.snapshot()
+    assert set(st["allies"]) == set(ally_ids)
+    opening = (st.get("enemies") or {}).get("opening_analysis") or {}
+    assert opening.get("live_updated") is True
+    assert opening.get("ally_advantage") and opening["ally_advantage"][0]["hero_id"] == "103"
+    assert opening.get("enemy_advantage") and opening["enemy_advantage"][0]["hero_id"] == "36"
+
+    # ControlPanel 直接渲染我方 + 敌方 + Tab实时 + 双边分析
+    eng._set(phase="ingame")
+    panel = ControlPanel(eng)
+    try:
+        panel.expanded = True
+        panel.update_from(eng.snapshot())
+        bar_txt = panel.enemy_summary_label.text()
+        assert "我方(5)" in bar_txt and "敌方(5)" in bar_txt
+        assert "Tab实时" in bar_txt
+        assert "双边分析（规则·非统计）" in bar_txt
+        assert "★优势:阿狸(10/1/8)" in bar_txt
     finally:
         panel.close()
         panel.deleteLater()
