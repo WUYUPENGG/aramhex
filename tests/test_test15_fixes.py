@@ -135,7 +135,13 @@ def test_shop_item_stats_and_buildview_multi_route_switch():
     assert rec1["next_recommended_id"] == "6653"
     assert rec1["active_route_index"] == 1
 
-    # buildview 浮窗模式下渲染可点击的路线切换链接
+    # 显式传入浮窗展示的精确 3 件装备 ID（即使与 core_builds.json 顺序不同，也严格所见即所框）
+    eng.set_build_route(1, items=["3157", "3089", "3135"])
+    rec_custom = eng.shop_recommendations("99", owned_items=[])
+    assert rec_custom["core_order"] == {"3157": 1, "3089": 2, "3135": 3}
+    assert rec_custom["next_recommended_id"] == "3157"
+
+    # buildview 浮窗模式下渲染带装备 ID 的可点击路线切换链接
     d = {
         "builds": {
             "core": [
@@ -146,7 +152,7 @@ def test_shop_item_stats_and_buildview_multi_route_switch():
     }
     html_lines = buildview.lines(d, None, True, compact=True, active_route=1, clickable_routes=True)
     joined = "\n".join(html_lines)
-    assert "href='route:0'" in joined
+    assert "href='route:0:2503'" in joined
     assert "▸ 框选" in joined
 
 

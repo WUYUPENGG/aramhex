@@ -1495,12 +1495,19 @@ class ControlPanel(QWidget):
             self.engine.rescan()
             self.give_back_focus()
         elif isinstance(href, str) and href.startswith("route:"):
+            parts_r = href.split(":", 2)
             try:
-                idx = int(href.split(":", 1)[1])
-            except ValueError:
+                idx = int(parts_r[1])
+            except (IndexError, ValueError):
                 idx = 0
+            r_items = [x.strip() for x in parts_r[2].split(",") if x.strip()] if len(parts_r) >= 3 else None
             if hasattr(self.engine, "set_build_route"):
-                self.engine.set_build_route(idx)
+                try:
+                    self.engine.set_build_route(idx, items=r_items)
+                except TypeError:
+                    self.engine.set_build_route(idx)
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
             self.give_back_focus()
         elif href == "quit":
             from .mainwindow import quit_app

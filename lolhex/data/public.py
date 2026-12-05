@@ -905,11 +905,18 @@ class PublicStore(DataStore):
                             break
         return starters
 
-    def shop_item_stats(self, hero_id: str, *, route_index: int = 0) -> dict | None:
+    def shop_item_stats(
+        self,
+        hero_id: str,
+        *,
+        route_index: int = 0,
+        route_items: list[str] | tuple[str, ...] | None = None,
+    ) -> dict | None:
         """商店框选与出装页所需的完整装备统计（纯数据计算，不依赖截图）。
 
         口径：
-        - 前三件推荐顺序：来自 core_builds.json（前 5% 分段优先，否则全体），支持按 route_index 切换路线；
+        - 前三件推荐顺序：若玩家在浮窗显式选择了某条路线（route_items），严格按所选路线的 3 件装备顺序打框；
+          否则来自 core_builds.json（前 5% 分段优先，否则全体），支持按 route_index 切换路线；
         - 单件持有率（选取率）：hero_item_holdings[hero_id][item_id].games / equipment_heroes[hero_id].games；
         - 装备属性标签与分类：来自 item_metadata.json（兜底 store.items）。
         """
@@ -921,10 +928,14 @@ class PublicStore(DataStore):
         core_rows = band_core or self._core_builds_from_table(
             self.dataset.optional_table("core_builds.json"), hid
         ) or []
-        active_route_idx = 0
+        active_route_idx = max(0, int(route_index or 0))
         core_order: dict[str, int] = {}
-        if core_rows:
-            active_route_idx = max(0, min(int(route_index or 0), len(core_rows) - 1))
+        custom_ids = [str(x).strip() for x in (route_items or ()) if str(x).strip()]
+        if custom_ids:
+            for idx, iid in enumerate(custom_ids[:3], 1):
+                core_order[iid] = idx
+        elif core_rows:
+            active_route_idx = max(0, min(active_route_idx, len(core_rows) - 1))
             for idx, iid in enumerate(core_rows[active_route_idx]["items"], 1):
                 core_order[str(iid)] = idx
 
@@ -983,7 +994,30 @@ class PublicStore(DataStore):
                 "source": "stats",
             })
 
-        items_out.sort(key=lambda x: (x["order"] is None, x["order"] or 99, -x["pick"], -x["win"]))
+        present_ids = {x["item_id"] for x in items_out}
+        for sid, ord_idx in sorted(core_order.items(), key=lambda kv: kv[1]):
+            if sid in present_ids:
+                continue
+            meta = item_meta.get(sid) if isinstance(item_meta, dict) else None
+            meta = meta if isinstance(meta, dict) else {}
+            static_it = self.items.get(sid) or {}
+            items_out.append({
+                "item_id": sid,
+                "name": static_it.get("name") or meta.get("name") or sid,
+                "icon": static_it.get("icon") or meta.get("icon"),
+                "category": meta.get("category") or "complete_equipment",
+                "types": [str(t) for t in (meta.get("types") or []) if t],
+                "price": meta.get("total"),
+                "order": ord_idx,
+                "pick": 0.0,
+                "win": None,
+                "delta": None,
+                "games": 0,
+                "low_sample": False,
+                "source": "stats",
+            })
+
+        items_out.sort(key=lambda x: (x["order"] is None, x["order"] or 99, -x["pick"], -(x["win"] or 0.0)))
         start_items = self._hero_starter_items(hid, item_meta if isinstance(item_meta, dict) else {}, core_order)
         components: dict[str, list[dict]] = {}
         for it in items_out[:6]:

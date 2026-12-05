@@ -179,7 +179,8 @@ class Engine:
             "scoreboard": None,    # 模块 C2：Tab 记分板跨帧聚合快照（双方头像/装备/敌方 KDA）
             "inventory": empty_inventory_state(),  # 模块 B：底部 6 格已购装备持久化状态（关店不丢失）
             "shop": None,          # 模块 B：商店打开时的装备框选状态
-            "build_route_index": 0,  # 当前选中的核心三件出装路线索引（0=默认推荐，1/2/3=胜率备选路线）
+            "build_route_index": 0,  # 当前选中的核心三件出装路线索引（0=默认推荐，1/2=胜率备选路线）
+            "build_route_items": None,  # 玩家在浮窗点击某条路线时的精确 3 件装备 ID，确保所见即所框
             "picked_augments": [], # 模块 D 预留：已选海克斯 ID 列表
         }
 
@@ -248,25 +249,36 @@ class Engine:
         self._manual_hero = hid is not None
         prev_hid = self.state.get("hero_id")
         if hid != prev_hid:
-            self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[], build_route_index=0)
+            self._set(
+                hero_id=hid,
+                hero_source="manual" if hid else None,
+                hero_candidates=[],
+                build_route_index=0,
+                build_route_items=None,
+            )
         else:
             self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[])
         if hid:
             threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
         self._reevaluate()
 
-    def set_build_route(self, index: int) -> int:
-        """切换局内商店框选跟随的核心出装路线（0=默认推荐路线，1/2/3=按胜率排序的备选路线）。"""
+    def set_build_route(self, index: int, items: list[str] | tuple[str, ...] | None = None) -> int:
+        """切换局内商店框选跟随的核心出装路线（传入 items 时严格按浮窗展示的那 3 件装备打框）。"""
         try:
             idx = max(0, int(index))
         except (TypeError, ValueError):
             idx = 0
+        clean_items = [str(x).strip() for x in (items or ()) if str(x).strip()][:3] or None
         hid = self.state.get("hero_id")
-        if hid and hasattr(self.store, "shop_item_stats"):
-            stats = self.store.shop_item_stats(hid, route_index=idx)
+        if clean_items is None and hid and hasattr(self.store, "shop_item_stats"):
+            try:
+                stats = self.store.shop_item_stats(hid, route_index=idx)
+            except TypeError:
+                stats = self.store.shop_item_stats(hid)
             if isinstance(stats, dict):
                 idx = int(stats.get("active_route_index") or 0)
-        self._set(build_route_index=idx)
+        self._set(build_route_index=idx, build_route_items=clean_items)
+        log.info("出装路线切换：路线 %d（%s）", idx + 1, " → ".join(clean_items) if clean_items else "默认统计")
         return idx
 
     def set_band(self, band: str | None, by_user: bool = True) -> None:
@@ -1387,10 +1399,14 @@ class Engine:
             if not hid or not hasattr(self.store, "shop_item_stats"):
                 return None
             r_idx = self.state.get("build_route_index", 0) if route_index is None else int(route_index)
+            r_items = self.state.get("build_route_items") if route_index is None else None
             try:
-                stats = self.store.shop_item_stats(hid, route_index=r_idx)
+                stats = self.store.shop_item_stats(hid, route_index=r_idx, route_items=r_items)
             except TypeError:
-                stats = self.store.shop_item_stats(hid)
+                try:
+                    stats = self.store.shop_item_stats(hid, route_index=r_idx)
+                except TypeError:
+                    stats = self.store.shop_item_stats(hid)
             if not stats:
                 return None
             if enemies is None:
@@ -1412,6 +1428,7 @@ class Engine:
                 ("3004", "3042"),    # 魔宗 ↔ 魔切
                 ("3003", "3040"),    # 大天使之杖 ↔ 炽天使之拥
                 ("3119", "3121"),    # 凛冬之临 ↔ 末日寒冬
+                ("2526", "2530"),    # 耳语头环 ↔ 歌之权冠
             )
             for a_id, b_id in _EQUIV_ITEMS:
                 if a_id in owned or b_id in owned:
@@ -1755,7 +1772,7 @@ class Engine:
 
     def _set_hero_auto(self, hid: str, source: str) -> None:
         if self.state["hero_id"] != hid:
-            self._set(hero_id=hid, hero_source=source, build_route_index=0)
+            self._set(hero_id=hid, hero_source=source, build_route_index=0, build_route_items=None)
             threading.Thread(target=self._prefetch_hero, args=(hid,), daemon=True).start()
             self._reevaluate()
 

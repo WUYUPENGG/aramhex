@@ -77,7 +77,7 @@ def assert_readonly_path(path: str) -> str:
 
 def parse_lockfile_text(text: str, *, path: Path | None = None) -> LockfileInfo | None:
     """解析 `LeagueClient:PID:PORT:PASSWORD:https` 格式文本。"""
-    raw = (text or "").strip()
+    raw = (text or "").strip().strip("\ufeff\x00")
     if not raw or len(raw) > 512:
         return None
     parts = raw.split(":")
@@ -251,6 +251,55 @@ def candidate_lockfile_paths(client_dir: str = "") -> list[Path]:
     return dedup
 
 
+def _read_lockfile_text(path: Path) -> str:
+    """只读读取 lockfile 文本。
+
+    Windows 上 LeagueClient.exe 持有 lockfile 句柄（含共享删除标志），直接调用 Python
+    `open()` / `read_text()` 常会触发 `PermissionError (WinError 32)`；因此 Windows 优先用
+    `CreateFileW(GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE)` 只读打开。
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            GENERIC_READ = 0x80000000
+            FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004  # READ | WRITE | DELETE
+            OPEN_EXISTING = 3
+            FILE_ATTRIBUTE_NORMAL = 0x00000080
+            INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+            ]
+            k32.CreateFileW.restype = wintypes.HANDLE
+            k32.ReadFile.argtypes = [
+                wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+            ]
+            k32.ReadFile.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            handle = k32.CreateFileW(
+                str(path), GENERIC_READ, FILE_SHARE_ALL, None,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None,
+            )
+            if handle != INVALID_HANDLE_VALUE:
+                try:
+                    buf = ctypes.create_string_buffer(1024)
+                    nread = wintypes.DWORD(0)
+                    if k32.ReadFile(handle, buf, 1024, ctypes.byref(nread), None):
+                        return buf.raw[: nread.value].decode("utf-8", errors="ignore")
+                finally:
+                    k32.CloseHandle(handle)
+        except Exception:
+            pass
+    return path.read_text(encoding="utf-8", errors="ignore")
+
+
 def discover_lockfile(client_dir: str = "") -> LockfileInfo | None:
     """只读磁盘查找最新且合法的本机 LCU lockfile。"""
     hits: list[tuple[float, LockfileInfo]] = []
@@ -258,10 +307,14 @@ def discover_lockfile(client_dir: str = "") -> LockfileInfo | None:
         try:
             if not p.is_file():
                 continue
-            info = parse_lockfile_text(p.read_text(encoding="utf-8", errors="ignore"), path=p)
+            text = _read_lockfile_text(p)
+            info = parse_lockfile_text(text, path=p)
             if info is not None:
                 hits.append((p.stat().st_mtime, info))
-        except OSError:
+            else:
+                log.debug("lockfile 格式未识别：%s（长度 %d）", p, len(text or ""))
+        except OSError as exc:
+            log.debug("读取 lockfile 失败：%s (%s)", p, type(exc).__name__)
             continue
     if not hits:
         return None

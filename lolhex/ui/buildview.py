@@ -88,7 +88,9 @@ def lines(
                 if i == act_idx:
                     prefix = "<span style='color:#4ade80'><b>▸ 框选</b></span> "
                 else:
-                    prefix = f"<a href='route:{i}' style='color:#7ec0ff;text-decoration:none'>[路线{i + 1}]</a> "
+                    c_ids = ",".join(str(x.get("id") or "") for x in (c.get("items") or ()) if x.get("id"))
+                    href = f"route:{i}:{c_ids}" if c_ids else f"route:{i}"
+                    prefix = f"<a href='{href}' style='color:#7ec0ff;text-decoration:none'>[路线{i + 1}]</a> "
                 out.append("　" + prefix + core(c))
             else:
                 out.append("　" + core(c))
