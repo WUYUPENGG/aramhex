@@ -173,6 +173,7 @@ class Engine:
             "offer": None, "evaluation": None,
             "champ_select": None,  # {"bench": [...], "team": [...], "teammates"?: [...]}，每项带胜率和排名
             "match_teammates": [], # 本局队友列表（跨选人→局内保留，供局内一键标记避坑/记本局胜负）
+            "last_match_teammates": [],  # 赛后大厅保留的上局队友列表（供对局结束后一键拉黑/避坑与记胜负）
             "self_stats": None,    # 本机只读 LCU 读取的当前账号近期大乱斗胜率摘要
             "allies": [],          # 加载页/记分板识别的我方 5 人 ID（供阶段一开局双边阵容分析）
             "enemies": None,       # 模块 C/C2：敌方 5 人、定位画像、开局双边分析与记分板动态威胁
@@ -183,6 +184,7 @@ class Engine:
             "build_route_items": None,  # 玩家在浮窗点击某条路线时的精确 3 件装备 ID，确保所见即所框
             "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表
             "skipped_items": [],   # 本局玩家在浮窗手动「跳过」的装备 ID 列表（新开局自动清空）
+            "shop_recommend_paused": False,  # 本局玩家手动点击「取消推荐」时暂停商店打框（新开局自动恢复）
             "build_feedback_events": [],  # 本地脱敏出装反馈事件缓冲（供后续 opt-in 上报优化统计）
         }
 
@@ -258,6 +260,7 @@ class Engine:
                 build_route_index=0,
                 build_route_items=None,
                 skipped_items=[],
+                shop_recommend_paused=False,
             )
         else:
             self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[])
@@ -661,10 +664,19 @@ class Engine:
         lcu_mates = lcu.fetch_champ_select_teammates(heroes_map=heroes_map)
         if not lcu_mates:
             has_lf = lf is not None or lcu._ensure_lockfile() is not None
-            st_msg = "no_lockfile" if not has_lf else "no_session"
+            reason = getattr(lcu_readonly, "last_discover_reason", lambda: "")()
+            if not has_lf and reason == "need_admin":
+                st_msg = "need_admin"
+                hint = "检测到 LeagueClientUx.exe 以管理员权限运行，请右键「以管理员身份运行」海斗帮手"
+            elif not has_lf:
+                st_msg = "no_lockfile"
+                hint = "未找到有效 lockfile/LCU 进程，可在设置指定客户端目录"
+            else:
+                st_msg = "no_session"
+                hint = "不在选人会话或返回空"
             if getattr(self, "_last_lcu_cs_log", None) != st_msg:
                 self._last_lcu_cs_log = st_msg
-                log.info("选人只读 LCU 暂未取到队友战绩（状态：%s）", "未找到 lockfile，可在设置指定客户端目录" if not has_lf else "不在选人会话或返回空")
+                log.info("选人只读 LCU 暂未取到队友战绩（状态：%s）", hint)
             return None
         ok_cnt = sum(1 for m in lcu_mates if m.get("summary"))
         log_sig = (len(lcu_mates), ok_cnt)
@@ -685,6 +697,7 @@ class Engine:
             merged = self._merge_teammate_entries(existing, lcu_mates)
             enriched = nb.enrich(merged)
             self.state["match_teammates"] = enriched
+            self.state["last_match_teammates"] = []
             if isinstance(cs, dict):
                 self.state["champ_select"] = {
                     **cs,
@@ -735,6 +748,8 @@ class Engine:
                 }
             if self.state.get("match_teammates"):
                 self.state["match_teammates"] = self._notebook().enrich(self.state["match_teammates"])
+            if self.state.get("last_match_teammates"):
+                self.state["last_match_teammates"] = self._notebook().enrich(self.state["last_match_teammates"])
         return info
 
     def set_teammate_note(self, raw_name: str, note: str) -> dict:
@@ -749,12 +764,18 @@ class Engine:
                 }
             if self.state.get("match_teammates"):
                 self.state["match_teammates"] = self._notebook().enrich(self.state["match_teammates"])
+            if self.state.get("last_match_teammates"):
+                self.state["last_match_teammates"] = self._notebook().enrich(self.state["last_match_teammates"])
         return info
 
     def record_match_outcome(self, won: bool) -> int:
         """登记本局胜负，累计本机同队队友胜率（供下把重逢避坑预警使用）。"""
         with self._lock:
-            mates = list(self.state.get("match_teammates") or ())
+            mates = list(
+                self.state.get("match_teammates")
+                or self.state.get("last_match_teammates")
+                or ()
+            )
             if not mates:
                 mates = list(((self.state.get("champ_select") or {}).get("teammates") or ()))
             names = [str(m.get("raw_name") or "") for m in mates if isinstance(m, dict) and m.get("raw_name")]
@@ -769,6 +790,8 @@ class Engine:
                     }
                 if self.state.get("match_teammates"):
                     self.state["match_teammates"] = self._notebook().enrich(self.state["match_teammates"])
+                if self.state.get("last_match_teammates"):
+                    self.state["last_match_teammates"] = self._notebook().enrich(self.state["last_match_teammates"])
         return updated
 
     def update_teammate_summary(self, raw_name: str, payload: dict | None) -> dict | None:
@@ -1057,6 +1080,12 @@ class Engine:
             locked_item_ids=self._complete_item_ids(),
         )
         confirmed_owned = list(inv_snap["confirmed"])
+        if self.state.get("shop_recommend_paused"):
+            if self.state.get("shop") is not None:
+                self._set(shop=None, inventory=inv_snap)
+            else:
+                self._set(inventory=inv_snap)
+            return None
         rec = self.shop_recommendations(owned_items=confirmed_owned)
         by_id = {str(it["item_id"]): it for it in (rec or {}).get("items", [])}
         next_id = (rec or {}).get("next_recommended_id")
@@ -1076,23 +1105,25 @@ class Engine:
             visible_ids.add(iid)
             info = by_id.get(iid) or {}
             is_owned = bool(info.get("owned", iid in owned_set))
-            is_next = bool(next_id and iid == next_id and not is_owned)
+            is_skipped = bool(info.get("skipped"))
+            is_next = bool(next_id and iid == next_id and not is_owned and not is_skipped)
             comp_info = comp_by_id.get(iid)
-            is_starter = bool(build_stage == "start" and iid in starter_set and not is_owned)
-            is_component = bool(comp_info is not None and not is_owned and not is_next)
+            is_starter = bool(build_stage == "start" and iid in starter_set and not is_owned and not is_skipped)
+            is_component = bool(comp_info is not None and not is_owned and not is_next and not is_skipped)
             enriched_slots.append({
                 **slot,
                 "name": info.get("name") or (comp_info or {}).get("name"),
-                "pick": info.get("pick"),
+                "pick": None if is_skipped else info.get("pick"),
                 "win": info.get("win"),
                 "games": info.get("games"),
-                "order": info.get("order"),
+                "order": None if is_skipped else info.get("order"),
                 "owned": is_owned,
+                "skipped": is_skipped,
                 "low_sample": bool(info.get("low_sample", False)),
-                "source": info.get("source", "stats"),
-                "rule_id": info.get("rule_id"),
-                "rule_reason": info.get("rule_reason"),
-                "disclaimer": info.get("disclaimer"),
+                "source": "stats" if is_skipped else info.get("source", "stats"),
+                "rule_id": None if is_skipped else info.get("rule_id"),
+                "rule_reason": None if is_skipped else info.get("rule_reason"),
+                "disclaimer": None if is_skipped else info.get("disclaimer"),
                 "is_next": is_next,
                 "is_starter": is_starter,
                 "is_component": is_component,
@@ -1428,6 +1459,18 @@ class Engine:
             self.state["skipped_items"] = []
             self._shop_memo = None
             self._panel_cache = (None, None)
+
+    def toggle_shop_recommend_paused(self, paused: bool | None = None) -> bool:
+        """本局一键取消/恢复商店出装框选（不想按推荐出装时可随时取消，新开局自动恢复）。"""
+        with self._lock:
+            new_val = (not bool(self.state.get("shop_recommend_paused"))) if paused is None else bool(paused)
+            self.state["shop_recommend_paused"] = new_val
+            if new_val:
+                self.state["shop"] = None
+            self._shop_memo = None
+            self._panel_cache = (None, None)
+        log.info("局内出装框选：%s", "已取消（本局自由出装）" if new_val else "已恢复推荐框选")
+        return new_val
 
     def set_picked_augments(self, augment_ids: list[str] | set[str] | tuple[str, ...]) -> list[str]:
         """设置本局已选海克斯 ID 列表（去重，最多 6 个），触发海克斯联动出装重算。"""
@@ -2163,10 +2206,15 @@ class Engine:
                               allies=[], enemies=None, scoreboard=None,
                               match_teammates=[],
                               inventory=empty_inventory_state(),
-                              shop=None, picked_augments=[], skipped_items=[])
+                              shop=None, picked_augments=[], skipped_items=[],
+                              shop_recommend_paused=False)
 
     def _on_game_end(self) -> None:
+        # 赛后大厅保留上局队友，方便对局结束后一键拉黑/避坑与登记胜负
+        prev_mates = list(self.state.get("match_teammates") or ())
         self._clear_selection()
+        if prev_mates:
+            self._set(last_match_teammates=self._notebook().enrich(prev_mates))
         if self._detector is not None:
             self._detector.clear_tracking()
         self._cs_memo = None  # 选人缓存按截图尺寸分开存；改过窗口大小的旧尺寸不留到下一局

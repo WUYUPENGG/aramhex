@@ -305,6 +305,12 @@ def _read_lockfile_text(path: Path) -> str:
 _UX_PORT_RE = re.compile(r"--app-port=(\d+)")
 _UX_TOKEN_RE = re.compile(r"--remoting-auth-token=([A-Za-z0-9._-]+)")
 _EMPTY_LOCKFILE_LOGGED: set[str] = set()
+_LAST_DISCOVER_REASON: str = ""
+
+
+def last_discover_reason() -> str:
+    """返回最近一次 LCU 凭据探测的诊断状态（ok / need_admin / no_lockfile）。"""
+    return _LAST_DISCOVER_REASON
 
 
 def parse_ux_cmdline(cmdline: str, *, pid: int = 0) -> LockfileInfo | None:
@@ -333,9 +339,11 @@ def parse_ux_cmdline(cmdline: str, *, pid: int = 0) -> LockfileInfo | None:
 
 def _discover_from_ux_cmdline() -> LockfileInfo | None:
     """国服兜底（用户已授权）：通过 Windows 标准只读 Win32_Process 查询 LeagueClientUx.exe 启动参数。"""
+    global _LAST_DISCOVER_REASON
     if sys.platform != "win32":
         return None
     create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    saw_empty_ux = False
     # 1) 优先 PowerShell Get-CimInstance（Win11 标准内置，不依赖已弃用的 wmic）
     ps_cmd = (
         "Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" "
@@ -356,8 +364,13 @@ def _discover_from_ux_cmdline() -> LockfileInfo | None:
             for row in rows:
                 if not isinstance(row, dict):
                     continue
-                info = parse_ux_cmdline(str(row.get("CommandLine") or ""), pid=int(row.get("ProcessId") or 0))
+                cmdline = str(row.get("CommandLine") or "")
+                pid_val = int(row.get("ProcessId") or 0)
+                if pid_val > 0 and not cmdline.strip():
+                    saw_empty_ux = True
+                info = parse_ux_cmdline(cmdline, pid=pid_val)
                 if info is not None:
+                    _LAST_DISCOVER_REASON = "ok"
                     return info
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
@@ -382,22 +395,31 @@ def _discover_from_ux_cmdline() -> LockfileInfo | None:
                         cur_pid = int(line[len("ProcessId="):].strip())
                     except ValueError:
                         cur_pid = 0
-                elif not line and cur_cmd:
+                elif not line and (cur_cmd or cur_pid):
+                    if cur_pid > 0 and not cur_cmd.strip():
+                        saw_empty_ux = True
                     info = parse_ux_cmdline(cur_cmd, pid=cur_pid)
                     if info is not None:
+                        _LAST_DISCOVER_REASON = "ok"
                         return info
                     cur_cmd, cur_pid = "", 0
-            if cur_cmd:
+            if cur_cmd or cur_pid:
+                if cur_pid > 0 and not cur_cmd.strip():
+                    saw_empty_ux = True
                 info = parse_ux_cmdline(cur_cmd, pid=cur_pid)
                 if info is not None:
+                    _LAST_DISCOVER_REASON = "ok"
                     return info
     except (OSError, subprocess.SubprocessError):
         pass
+    if saw_empty_ux:
+        _LAST_DISCOVER_REASON = "need_admin"
     return None
 
 
 def discover_lockfile(client_dir: str = "") -> LockfileInfo | None:
     """只读查找本机 LCU 凭据：优先磁盘 lockfile，国服 0 字节空 lockfile 时回退只读 LeagueClientUx 启动参数。"""
+    global _LAST_DISCOVER_REASON
     hits: list[tuple[float, LockfileInfo]] = []
     for p in candidate_lockfile_paths(client_dir):
         try:
@@ -417,7 +439,9 @@ def discover_lockfile(client_dir: str = "") -> LockfileInfo | None:
             continue
     if hits:
         hits.sort(key=lambda x: -x[0])
+        _LAST_DISCOVER_REASON = "ok"
         return hits[0][1]
+    _LAST_DISCOVER_REASON = "no_lockfile"
     return _discover_from_ux_cmdline()
 
 

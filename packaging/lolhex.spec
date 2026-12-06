@@ -65,6 +65,7 @@ exe = EXE(
     exclude_binaries=True,
     name="AramHex",
     console=False,
+    uac_admin=True,  # 默认请求管理员权限，确保国服 WeGame 高权限 LeagueClientUx.exe 可只读查询 LCU 端口
     icon="lolhex.ico",
     version=version_resource(Path(SPEC).parent.parent),  # 右键属性里的版本；官方包的构建也会检查有没有
 )

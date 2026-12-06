@@ -130,7 +130,8 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
-| `docs/FIX_TEST20.md` | **最新已完成修复记录（目标 `test.20` · `1341 passed, 18 skipped`）**：Tab/加载页敌我判反修复（实机 4K 图验证）、海克斯联动改出装（钢化你心→心之钢）、AD/AP 防装池校准、局内悬浮窗精简/去大灰框/透明度滑块、浮球拖拽与位置记忆、悬浮窗「跳过/恢复」装备 |
+| `docs/FIX_TEST21.md` | **最新已完成修复记录（目标 `test.21`）**：核心三件单一真源统一（修复贝尔维斯浮窗/商店不一致）、赛后大厅保留上局队友一键避坑与记胜负、修复跳过装备商店未隐藏 + 新增一键「取消/恢复推荐」、Windows 默认管理员权限启动（`uac_admin=True`）与 `need_admin` 诊断 |
+| `docs/FIX_TEST20.md` | `test.20` 已完成修复记录（`1341 passed, 18 skipped`）：Tab/加载页敌我判反修复、海克斯联动改出装、防装池校准、浮窗精简/透明度滑块、浮球拖拽与位置记忆 |
 | `docs/PLAN_TEST19_FIXES.md` | `test.19` 实机反馈待修清单（已全部落地于 `docs/FIX_TEST20.md`） |
 | `docs/BUILD_DATA_AND_ADAPTIVE_ALGORITHM.md` | 出装数据获取与实时自适应推荐调研报告（含合规边界、数据源对比、两层推荐架构与 `docs/P0_BUILD_AUDIT.md` 审计结论） |
 | `docs/HANDOFF_V3.md` | 阶段交接（`test.11` 基线）：`test.9`–`test.11` 全量改动汇总、商店防闪烁 4 层流水线与分类导航、Tab 记分板动态威胁、选人阵容补位、以及后续 Tab 深化/海克斯×出装联动/演进路线图 |

@@ -920,6 +920,8 @@ class ShopLayer(_Layer):
             x0, y0, x1, y1 = ((box[0] - ox) / dpr, (box[1] - oy) / dpr,
                               (box[2] - ox) / dpr, (box[3] - oy) / dpr)
             pw, ph = x1 - x0, y1 - y0
+            if s.get("skipped"):
+                continue
             is_owned = bool(s.get("owned"))
             is_starter = bool(s.get("is_starter")) and not is_owned
             is_next = bool(s.get("is_next")) and not is_owned
@@ -1636,6 +1638,12 @@ class ControlPanel(QWidget):
             if hasattr(self.engine, "snapshot"):
                 self.update_from(self.engine.snapshot())
             self.give_back_focus()
+        elif href == "toggle_pause_rec":
+            if hasattr(self.engine, "toggle_shop_recommend_paused"):
+                self.engine.toggle_shop_recommend_paused()
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
+            self.give_back_focus()
         elif href == "reset_pos":
             self.reset_custom_pos()
             if hasattr(self.engine, "snapshot"):
@@ -1694,7 +1702,7 @@ class ControlPanel(QWidget):
                 btn.setStyleSheet("QPushButton{padding:1px 5px;font-size:11px}")
             btn.clicked.connect(lambda _=False, name=rn, av=is_avoid: self._toggle_avoid_mate(name, av))
             self.mate_actions_row.addWidget(btn)
-        if phase == "ingame" and mates:
+        if (phase == "ingame" or phase == "postgame") and mates:
             bw = QPushButton("记胜")
             bw.setCursor(Qt.PointingHandCursor)
             bw.setToolTip("记录本局胜利，累计与当前队友的本地同队胜率")
@@ -2103,6 +2111,17 @@ class ControlPanel(QWidget):
                 self.toggle()
         elif snap.get("phase") != "ingame":
             self._pin_panel_opened = False
+        # 赛后回到大厅若有上局队友，自动展开一次浮窗方便玩家直接点「避坑/拉黑」与「记胜/记负」
+        post_mates = snap.get("last_match_teammates") or []
+        is_postgame = (snap.get("phase") == "client") and (not snap.get("champ_select")) and bool(post_mates)
+        if is_postgame:
+            pg_sig = tuple(str(m.get("raw_name") or "") for m in post_mates[:4])
+            if pg_sig != getattr(self, "_postgame_opened_sig", None):
+                self._postgame_opened_sig = pg_sig
+                if not self.expanded:
+                    self.toggle()
+        elif snap.get("phase") == "ingame" or snap.get("champ_select"):
+            self._postgame_opened_sig = None
         if not self.expanded:
             return
         self._sync_enemy_bar(snap)
@@ -2147,9 +2166,9 @@ class ControlPanel(QWidget):
             self_id = escape(str(self_stats.get("riot_id") or "我"))
             parts.append(f"<span style='color:#7dd3fc'><b>我的战绩({self_id})</b>：{escape(str(self_stats['summary_text']))}</span>")
         cs = snap.get("champ_select")
-        mates = (cs or {}).get("teammates") or snap.get("match_teammates") or []
+        mates = (cs or {}).get("teammates") or snap.get("match_teammates") or (post_mates if is_postgame else [])
         mate_names = [m["raw_name"] for m in mates if m.get("raw_name")]
-        # 局内隐藏队友栏（无用信息），选人阶段与赛后大厅保留以便标记避坑
+        # 局内隐藏队友栏（无用信息），选人阶段与赛后大厅保留以便一键避坑/拉黑与记胜负
         if mate_names and snap.get("phase") != "ingame":
             from .. import teammate_profile
             self._mate_names = mate_names
@@ -2190,8 +2209,9 @@ class ControlPanel(QWidget):
                 a_txt = "；".join(f"{escape(a['raw_name'])}({escape(a['reason'])})" for a in alerts[:2])
                 warn_head = "🚨 避坑/秒退预警" if any(a.get("dodge_recommended") for a in alerts) else "⚠ 战绩提醒"
                 warn_line = f"<br><span style='color:{a_col}'><b>{warn_head}</b>：{a_txt}</span>"
-            self.mate_label.setText(f"<span style='color:#93c5fd'><b>队友({len(mate_names)})</b></span><br>{preview}{warn_line}")
-            self._sync_mate_actions(mates, snap.get("phase"))
+            head_title = f"上局队友({len(mate_names)}) · 可一键避坑/记胜负" if is_postgame else f"队友({len(mate_names)})"
+            self.mate_label.setText(f"<span style='color:#93c5fd'><b>{head_title}</b></span><br>{preview}{warn_line}")
+            self._sync_mate_actions(mates, "postgame" if is_postgame else snap.get("phase"))
             if not self.mate_bar.isVisible():
                 self.mate_bar.show()
         else:
@@ -2230,7 +2250,12 @@ class ControlPanel(QWidget):
             inv_confirmed = (snap.get("inventory") or {}).get("confirmed")
             owned_live = list(inv_confirmed) if inv_confirmed else list((snap.get("shop") or {}).get("owned_items") or ())
             rec = self.engine.shop_recommendations(hid, owned_items=owned_live) if hasattr(self.engine, "shop_recommendations") else None
-            if rec:
+            if snap.get("shop_recommend_paused"):
+                parts.append(
+                    "<span style='color:#94a3b8'><b>已取消本局出装框选</b></span>　"
+                    "<a href='toggle_pause_rec' style='color:#4ade80;text-decoration:none'>[恢复推荐]</a>"
+                )
+            elif rec:
                 aug_syns = rec.get("augment_synergies") or []
                 if aug_syns:
                     s0 = aug_syns[0]
@@ -2243,9 +2268,10 @@ class ControlPanel(QWidget):
                 skipped_list = rec.get("skipped_items") or []
                 skip_links = ""
                 if nxt_id:
-                    skip_links += f"　<a href='skip_item:{escape(nxt_id)}' style='color:#fbbf24;text-decoration:none'>[跳过]</a>"
+                    skip_links += f"　<a href='skip_item:{escape(nxt_id)}' style='color:#fbbf24;text-decoration:none'>[跳过本件]</a>"
                 if skipped_list:
                     skip_links += f" <a href='reset_skip' style='color:#94a3b8;text-decoration:none'>[恢复({len(skipped_list)})]</a>"
+                skip_links += " <a href='toggle_pause_rec' style='color:#f87171;text-decoration:none'>[取消推荐]</a>"
                 if nxt_comps:
                     c_txt = " + ".join(f"{escape(c.get('name') or '')}({c['price']}g)" if c.get("price") else escape(c.get("name") or "") for c in nxt_comps[:3])
                     target_name = escape(nxt_comps[0].get("builds_into_name") or "")

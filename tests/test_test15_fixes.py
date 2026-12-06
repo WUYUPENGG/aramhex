@@ -273,3 +273,54 @@ def test_lcu_extract_client_dirs_from_exe_paths_and_top3_recent20():
     )
     assert res is not None
     assert res["top_heroes"] == ["泽拉斯", "拉克丝", "金克丝"]
+
+
+def test_postgame_preserves_last_match_teammates_for_avoid_and_outcome(tmp_path):
+    """对局结束后保留 last_match_teammates，赛后大厅可直接一键避坑/拉黑与记胜负。"""
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng._set(
+        phase="ingame",
+        hero_id="200",
+        match_teammates=[{"raw_name": "挂机哥#1234", "source": "lcu_readonly"}],
+    )
+    eng._on_game_end()
+    assert eng.state["match_teammates"] == []
+    assert len(eng.state["last_match_teammates"]) == 1
+    assert eng.state["last_match_teammates"][0]["raw_name"] == "挂机哥#1234"
+
+    # 赛后大厅点击避坑与记负，能持久化并即时刷新 last_match_teammates
+    eng.set_teammate_tag("挂机哥#1234", "避坑")
+    assert eng.state["last_match_teammates"][0]["tag"] == "避坑"
+    assert eng.record_match_outcome(False) == 1
+    assert eng._notebook().get("挂机哥#1234")["coop_losses"] == 1
+    eng.stop()
+
+
+def test_overlay_core_routes_match_shop_stats_for_belveth(tmp_path):
+    """浮窗默认路线 1 与商店打框（shop_stats.core_builds）完全一致，不再出现浮窗破败/商店荒野箭割裂。"""
+    QApplication.instance() or QApplication([])
+    from lolhex.ui.overlay import ControlPanel
+
+    eng = Engine(Settings(check_data_updates=False), home=tmp_path)
+    eng.set_hero("200")  # 卑尔维斯
+    panel = ControlPanel(eng)
+    try:
+        panel.expanded = True
+        panel.update_from(eng.snapshot())
+        # 商店推荐首件应为 core_builds[0][0]（育恩塔尔荒野箭 3032），浮窗核心三件也应同步使用同一数据源
+        rec = eng.shop_recommendations("200", owned_items=[])
+        assert rec is not None
+        assert rec["next_recommended_id"] == "3032"
+        assert "3032" in panel.info.text() or "育恩塔尔荒野箭" in panel.info.text()
+
+        # 点击「取消推荐」后立即暂停商店框选并清空 state['shop']，点击恢复后重新生效
+        eng._set(shop={"open": True, "slots": [{"item_id": "3032"}]})
+        assert eng.toggle_shop_recommend_paused(True) is True
+        assert eng.state["shop"] is None
+        panel.update_from(eng.snapshot())
+        assert "已取消本局出装框选" in panel.info.text()
+        assert eng.toggle_shop_recommend_paused(False) is False
+    finally:
+        panel.close()
+        panel.deleteLater()
+        eng.stop()

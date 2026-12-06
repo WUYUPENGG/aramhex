@@ -74,11 +74,15 @@ def hero_panel(
         return {"id": str(i), "name": it.get("name") or name or str(i), "icon": it.get("icon")}
 
     b = data.get("builds") or {}
-    # 核心三件由资料包完成样本筛选和推荐排序；其他旧栏目保持原有客户端规则。
-    # 1.1.7：选了前 5% 且这个英雄前 5% 有够格路线时换成前 5% 的，否则用资料包里的全体（选了分段时标「全体」）。
-    band_core = store.core_builds(hid) if hasattr(store, "core_builds") else None
-    core = band_core or b.get("core", [])
-    core_band = store.equipment_label(bool(band_core)) if hasattr(store, "equipment_label") and core else None
+    # 单一真源：桌面主界面、局内悬浮窗与商店框选统一消费 unified_core_builds（前 5% > 全体 core_builds.json > 官方资料兜底）
+    if hasattr(store, "unified_core_builds"):
+        unified_core, from_high_band = store.unified_core_builds(hid)
+        core = unified_core or b.get("core", [])
+        core_band = store.equipment_label(from_high_band) if hasattr(store, "equipment_label") and core else None
+    else:
+        band_core = store.core_builds(hid) if hasattr(store, "core_builds") else None
+        core = band_core or b.get("core", [])
+        core_band = store.equipment_label(bool(band_core)) if hasattr(store, "equipment_label") and core else None
     builds = {
         "full": [{**x, "items": [item(i) for i in x["items"]]} for x in by_win(b.get("full", []))],
         "core": [{**x, "items": [item(i) for i in x["items"]]} for x in core],

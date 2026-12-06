@@ -939,6 +939,25 @@ class PublicStore(DataStore):
                             break
         return starters
 
+    def unified_core_builds(self, hero_id: str) -> tuple[list[dict] | None, bool]:
+        """单一真源：返回 (核心三件路线列表, 是否来自前5%分段)。
+
+        全端（桌面主窗口、局内悬浮窗、商店框选）统一消费此基础路线，
+        局内所有动态调整（已选海克斯联动、敌方针对、切换路线、跳过）均在此基础上叠加。
+        """
+        hid = str(hero_id)
+        band_core = self.core_builds(hid)
+        if band_core:
+            return band_core, True
+        all_core = (
+            self._core_builds_from_table(self.dataset.optional_table("core_builds.json"), hid)
+            if self.dataset
+            else None
+        )
+        if all_core:
+            return all_core, False
+        return None, False
+
     def shop_item_stats(
         self,
         hero_id: str,
@@ -949,8 +968,7 @@ class PublicStore(DataStore):
         """商店框选与出装页所需的完整装备统计（纯数据计算，不依赖截图）。
 
         口径：
-        - 前三件推荐顺序：若玩家在浮窗显式选择了某条路线（route_items），严格按所选路线的 3 件装备顺序打框；
-          否则来自 core_builds.json（前 5% 分段优先，否则全体），支持按 route_index 切换路线；
+        - 前三件基础路线：统一来自 unified_core_builds（单一真源）；若玩家在浮窗显式切换了路线则按所选路线；
         - 单件持有率（选取率）：hero_item_holdings[hero_id][item_id].games / equipment_heroes[hero_id].games；
         - 装备属性标签与分类：来自 item_metadata.json（兜底 store.items）。
         """
@@ -958,10 +976,8 @@ class PublicStore(DataStore):
             return None
         hid = str(hero_id)
         band = self.equipment_band()
-        band_core = self.core_builds(hid)
-        core_rows = band_core or self._core_builds_from_table(
-            self.dataset.optional_table("core_builds.json"), hid
-        ) or []
+        unified_rows, from_high_band = self.unified_core_builds(hid)
+        core_rows = unified_rows or []
         active_route_idx = max(0, int(route_index or 0))
         core_order: dict[str, int] = {}
         custom_ids = [str(x).strip() for x in (route_items or ()) if str(x).strip()]
@@ -1060,7 +1076,7 @@ class PublicStore(DataStore):
                 components[it["item_id"]] = comps
         return {
             "hero_id": hid,
-            "band_label": self.equipment_label(bool(band_core)) or ALL_LABEL,
+            "band_label": self.equipment_label(from_high_band) or ALL_LABEL,
             "total_games": total_games,
             "base_win": round(base_win, 4) if base_win is not None else None,
             "core_order": core_order,
