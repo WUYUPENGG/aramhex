@@ -576,6 +576,7 @@ class ChampSelectLayer(_Layer):
         bench_bottom_max = 0.0
         bench_x_min = float(self.width())
         bench_x_max = 0.0
+        team_card_right_max = 0.0
         # 选人队友战绩匹配表（优先按 LCU champion_id 精确对应到左侧对应英雄位，兜底按顺序匹配）
         raw_mates = [m for m in (cs.get("teammates") or ()) if isinstance(m, dict)]
         mates_by_cid: dict[str, dict] = {}
@@ -708,6 +709,7 @@ class ChampSelectLayer(_Layer):
                                 if max_mw >= 90:
                                     mw = min(max_mw, max(fm1.horizontalAdvance(line1), fm2.horizontalAdvance(line2)) + pad_m * 2)
                                     mr = QRect(r.right() + 6, r.y(), mw, r.height())
+                                    team_card_right_max = max(team_card_right_max, float(mr.right()))
                                     if malert and malert.get("level") == "high":
                                         m_border = QColor(248, 113, 113, 235)
                                         m_col1 = QColor(254, 202, 202)
@@ -810,7 +812,11 @@ class ChampSelectLayer(_Layer):
             elided_d = fm_d.elidedText(dodge_txt, Qt.ElideRight, max_w - pad_x * 2)
             dw = min(max_w, fm_d.horizontalAdvance(elided_d) + pad_x * 2)
             dh = fm_d.height() + pad_y * 2
-            dx = max(12, min(self.width() - dw - 12, int((self.width() - dw) / 2.0)))
+            min_dx = int(team_card_right_max + 10) if team_card_right_max > 0 else 12
+            if min_dx + dw > self.width() - 12:
+                dw = max(200, self.width() - min_dx - 12)
+                elided_d = fm_d.elidedText(dodge_txt, Qt.ElideRight, dw - pad_x * 2)
+            dx = max(min_dx, min(self.width() - dw - 12, int((self.width() - dw) / 2.0)))
             dy = max(8, min(self.height() - dh - 8, next_banner_y))
             dr = QRect(dx, dy, dw, dh)
             p.setPen(QPen(QColor(248, 113, 113, 245) if is_severe else QColor(251, 191, 36, 230), 2.0))
@@ -866,8 +872,18 @@ class ShopLayer(_Layer):
 
     @staticmethod
     def _counter_badge(slot: dict) -> str:
-        """将敌方针对规则转成玩家一眼能懂的短标签（替代原先晦涩的「规则」字样）。"""
+        """将海克斯联动或敌方针对规则转成玩家一眼能懂的短标签（替代原先晦涩的「规则」字样）。"""
         rid = str(slot.get("rule_id") or "")
+        if rid.startswith("augment_"):
+            if rid.endswith("_3081"):
+                return "命运武器"
+            if rid.endswith("_1152"):
+                return "钢化你心"
+            reason = str(slot.get("rule_reason") or "")
+            head = reason.split("：", 1)[0].split(":", 1)[0].strip()
+            if 2 <= len(head) <= 5:
+                return head
+            return "海克斯联动"
         by_id = {
             "enemy_heal_heavy": "针对·重伤",
             "enemy_shield_heavy": "针对·破盾",
@@ -947,7 +963,8 @@ class ShopLayer(_Layer):
                 border = QColor(56, 189, 248)
                 badge_txt = "合成件"
             elif is_rule:
-                border = QColor(251, 191, 36)
+                is_aug = str(s.get("rule_id") or "").startswith("augment_")
+                border = QColor(192, 132, 252) if is_aug else QColor(251, 191, 36)
                 badge_txt = self._counter_badge(s)
             elif order is not None:
                 border = QColor(76, 163, 255)

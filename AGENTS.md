@@ -130,7 +130,8 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
-| `docs/FIX_TEST21.md` | **最新已完成修复记录（目标 `test.21`）**：核心三件单一真源统一（修复贝尔维斯浮窗/商店不一致）、赛后大厅保留上局队友一键避坑与记胜负、修复跳过装备商店未隐藏 + 新增一键「取消/恢复推荐」、Windows 默认管理员权限启动（`uac_admin=True`）与 `need_admin` 诊断 |
+| `docs/FIX_TEST25_PHASE1.md` | **第一阶段收尾与最新修复记录（`test.25`）**：LCU 队友合并优先 + `#编号` 去重修复带顿号队友丢战绩、避坑横幅防遮挡、商店接入 `hero_augment_items.json` 与紫色「命运武器/海克斯联动」框、生产代码敏感信息清理与第二阶段规划 |
+| `docs/FIX_TEST21.md` | `test.21`–`test.24` 修复记录：核心三件单一真源统一、赛后大厅避坑栏、4K 浮窗缩放与独立跳过/取消按钮栏、Windows 默认管理员权限启动 |
 | `docs/FIX_TEST20.md` | `test.20` 已完成修复记录（`1341 passed, 18 skipped`）：Tab/加载页敌我判反修复、海克斯联动改出装、防装池校准、浮窗精简/透明度滑块、浮球拖拽与位置记忆 |
 | `docs/PLAN_TEST19_FIXES.md` | `test.19` 实机反馈待修清单（已全部落地于 `docs/FIX_TEST20.md`） |
 | `docs/BUILD_DATA_AND_ADAPTIVE_ALGORITHM.md` | 出装数据获取与实时自适应推荐调研报告（含合规边界、数据源对比、两层推荐架构与 `docs/P0_BUILD_AUDIT.md` 审计结论） |

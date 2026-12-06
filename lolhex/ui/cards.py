@@ -576,7 +576,7 @@ class BuildsBoard(QWidget):
         lay.addWidget(note)
         lay.addWidget(QLabel("战绩摘要接口 URL（支持 {riot_id} 占位符，留空关闭）"))
         url_edit = QLineEdit(getattr(s, "teammate_api_url", "") or "")
-        url_edit.setPlaceholderText("例如：http://192.168.31.159:8090/api/summoner?riot_id={riot_id}")
+        url_edit.setPlaceholderText("例如：http://127.0.0.1:8090/api/summoner?riot_id={riot_id}")
         lay.addWidget(url_edit)
         lay.addWidget(QLabel("本机鉴权 Token / Key（可选，以 Bearer 请求头发送，密码掩码显示）"))
         tok_edit = QLineEdit(getattr(s, "teammate_api_token", "") or "")

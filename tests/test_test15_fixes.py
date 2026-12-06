@@ -246,6 +246,31 @@ def test_shop_hysteresis_and_shoplayer_ignores_timing_ms(monkeypatch):
     assert ShopLayer._counter_badge({"rule_id": "enemy_tank_heavy"}) == "针对·打肉"
     assert ShopLayer._counter_badge({"rule_reason": "敌方多回血"}) == "针对·重伤"
     assert ShopLayer._counter_badge({}) == "针对装"
+    assert ShopLayer._counter_badge({"rule_id": "augment_stat_3081"}) == "命运武器"
+    assert ShopLayer._counter_badge({"rule_id": "augment_direct_1152"}) == "钢化你心"
+    assert ShopLayer._counter_badge({"rule_id": "augment_synergy_burn", "rule_reason": "灼烧流：高联动"}) == "灼烧流"
+
+
+def test_merge_teammates_prefers_lcu_over_ocr_punctuation_drop():
+    """OCR 漏掉名字里的顿号（7宗罪懒惰#52532）时，合并仍以 LCU 权威数据优先并按 #编号去重，绝不截断丢战绩。"""
+    eng = Engine.__new__(Engine)
+    ocr_mates = [
+        {"raw_name": "7宗罪懒惰#52532", "source": "ocr"},
+        {"raw_name": "会秀R闪的盲仔#51773", "source": "ocr"},
+        {"raw_name": "7宗罪暴怒#36792", "source": "ocr"},
+        {"raw_name": "你眼中的天下#20856", "source": "ocr"},
+    ]
+    lcu_mates = [
+        {"raw_name": "7宗罪、懒惰#52532", "source": "lcu_readonly", "champion_id": "145", "summary": {"games": 15, "win_rate": 0.6}},
+        {"raw_name": "会秀R闪的盲仔#51773", "source": "lcu_readonly", "champion_id": "236", "summary": {"games": 7, "win_rate": 0.71}},
+        {"raw_name": "7宗罪、暴怒#36792", "source": "lcu_readonly", "champion_id": "8", "summary": {"games": 12, "win_rate": 0.5}},
+        {"raw_name": "你眼中的天下#20856", "source": "lcu_readonly", "champion_id": "15", "summary": {"games": 20, "win_rate": 0.35}},
+    ]
+    merged = eng._merge_teammate_entries(ocr_mates, lcu_mates)
+    assert len(merged) == 4
+    assert all(m["source"] == "lcu_readonly" and m.get("summary") for m in merged)
+    names = {m["raw_name"] for m in merged}
+    assert "7宗罪、懒惰#52532" in names and "7宗罪、暴怒#36792" in names
 
 
 def test_lcu_extract_client_dirs_from_exe_paths_and_top3_recent20():

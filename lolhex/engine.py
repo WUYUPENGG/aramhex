@@ -607,22 +607,27 @@ class Engine:
         return cli
 
     def _merge_teammate_entries(self, base: list[dict], extra: list[dict]) -> list[dict]:
-        """合并 OCR 与本机只读 LCU 的队友列表（按 normalize_id 去重，保留更完整摘要与来源）。"""
+        """合并 OCR 与本机只读 LCU 的队友列表：LCU 权威数据优先排前（绝不被 OCR 挤掉），并按 #编号 合并去重。"""
+        all_entries = [e for e in (*(base or ()), *(extra or ())) if isinstance(e, dict)]
+        # LCU 权威条目排在前面，避免 OCR 漏符号（如「7宗罪、懒惰」→「7宗罪懒惰」）占满 4 个槽位把 LCU 截断
+        all_entries.sort(key=lambda e: 0 if e.get("source") == "lcu_readonly" else 1)
         by_key: dict[str, dict] = {}
+        tag_to_key: dict[str, str] = {}
         order: list[str] = []
-        for entry in (*(base or ()), *(extra or ())):
-            if not isinstance(entry, dict):
-                continue
+        for entry in all_entries:
             raw = str(entry.get("raw_name") or "").strip()
             key = teammate_profile.normalize_id(raw)
             if not key:
                 continue
-            prev = by_key.get(key)
-            if prev is None:
+            tag = key.rsplit("#", 1)[1] if "#" in key else ""
+            canon_key = key if key in by_key else (tag_to_key.get(tag) if (tag and len(tag) >= 3) else None)
+            if canon_key is None:
                 by_key[key] = {**entry, "raw_name": raw}
                 order.append(key)
+                if tag and len(tag) >= 3:
+                    tag_to_key[tag] = key
             else:
-                merged = {**prev}
+                merged = {**by_key[canon_key]}
                 if entry.get("source") == "lcu_readonly":
                     merged["raw_name"] = raw
                     merged["source"] = "lcu_readonly"
@@ -636,7 +641,7 @@ class Engine:
                     merged["summary"] = entry["summary"]
                 if entry.get("history_status"):
                     merged["history_status"] = entry["history_status"]
-                by_key[key] = merged
+                by_key[canon_key] = merged
         return [by_key[k] for k in order[:4]]
 
     def sync_lcu_self(self, *, force: bool = False) -> dict | None:
@@ -1562,6 +1567,34 @@ class Engine:
                 owned_items=owned,
                 skipped_items=skipped,
             )
+            # 同步接入上游统计表 hero_augment_items.json（如 3081 命运之武器 → 风暴狂涌等）
+            if picked_augs and hasattr(self.store, "augment_items"):
+                syn_seen = {str(s["item_id"]) for s in augment_synergies}
+                augs_dict = getattr(self.store, "augments", None) or {}
+                for aid in picked_augs:
+                    hint = self.store.augment_items(hid, str(aid))
+                    if not isinstance(hint, dict):
+                        continue
+                    aug_name = str((augs_dict.get(str(aid)) or {}).get("name") or hint.get("title") or aid)
+                    for row_it in (hint.get("items") or ())[:3]:
+                        iid = str(row_it.get("item") or row_it.get("item_id") or "")
+                        if not iid or iid in excluded or iid in syn_seen:
+                            continue
+                        syn_seen.add(iid)
+                        augment_synergies.insert(0, {
+                            "item_id": iid,
+                            "name": row_it.get("name") or iid,
+                            "icon": row_it.get("icon"),
+                            "source": "rule",
+                            "disclaimer": "海克斯联动 · 统计推荐",
+                            "rule_id": f"augment_stat_{aid}",
+                            "rule_reason": f"{aug_name}：该海克斯高胜率联动装备",
+                            "priority_override": False,
+                            "base_pick": row_it.get("pick"),
+                            "base_win": row_it.get("win"),
+                            "base_games": row_it.get("games"),
+                            "low_sample": bool(row_it.get("low_sample")),
+                        })
             rule_map = {r["item_id"]: r for r in rules}
             syn_map = {s["item_id"]: s for s in augment_synergies}
             items_out = []
