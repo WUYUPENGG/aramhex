@@ -313,12 +313,21 @@ def test_overlay_core_routes_match_shop_stats_for_belveth(tmp_path):
         assert rec["next_recommended_id"] == "3032"
         assert "3032" in panel.info.text() or "育恩塔尔荒野箭" in panel.info.text()
 
-        # 点击「取消推荐」后立即暂停商店框选并清空 state['shop']，点击恢复后重新生效
+        # 验证 4K 分辨率自动放大字号与浮窗宽度，1080p 保持紧凑尺寸
+        panel._sync_resolution_scale(win.Rect(0, 0, 3840, 2160))
+        assert panel._ui_font_px == 15 and panel._ui_width_px == 440 and panel._ui_icon_px == 26
+        panel._sync_resolution_scale(win.Rect(0, 0, 1920, 1080))
+        assert panel._ui_font_px == 12 and panel._ui_width_px == 360 and panel._ui_icon_px == 22
+
+        # 独立按钮栏显示「跳过:育恩塔尔荒野」与「取消推荐」，点击取消后清空商店框选
+        assert not panel.rec_action_bar.isHidden()
+        assert "跳过:" in panel.btn_skip_item.text()
         eng._set(shop={"open": True, "slots": [{"item_id": "3032"}]})
         assert eng.toggle_shop_recommend_paused(True) is True
         assert eng.state["shop"] is None
         panel.update_from(eng.snapshot())
         assert "已取消本局出装框选" in panel.info.text()
+        assert "恢复本局推荐" in panel.btn_pause_rec.text()
         assert eng.toggle_shop_recommend_paused(False) is False
     finally:
         panel.close()

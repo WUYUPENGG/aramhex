@@ -14,12 +14,18 @@ _STARTED = time.monotonic()
 
 def runtime_context(settings) -> None:
     memory = "unknown"
+    admin_txt = "unknown"
     if os.name == "nt":
         status = _system_memory()
         if status:
             memory = f"{status[0]}/{status[1]}MB"
-    log.info("运行环境：系统=%s %s CPU=%s 逻辑核=%s 大小核=%s 可用/总内存=%s 识别语言=%s 速度=%s 标题间隔=%s毫秒 启动扫描间隔=%s秒",
-             platform.system(), platform.release(), cpu_name(), os.cpu_count(), core_classes() or "unknown", memory,
+        try:
+            import ctypes
+            admin_txt = "是" if ctypes.windll.shell32.IsUserAnAdmin() else "否"
+        except Exception:
+            admin_txt = "unknown"
+    log.info("运行环境：系统=%s %s 管理员=%s CPU=%s 逻辑核=%s 大小核=%s 可用/总内存=%s 识别语言=%s 速度=%s 标题间隔=%s毫秒 启动扫描间隔=%s秒",
+             platform.system(), platform.release(), admin_txt, cpu_name(), os.cpu_count(), core_classes() or "unknown", memory,
              settings.game_lang, settings.speed, settings.scan_interval_ms, settings.bootstrap_interval_s)
 
 

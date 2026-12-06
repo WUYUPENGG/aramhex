@@ -19,7 +19,7 @@ from html import escape
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QSlider, QVBoxLayout, QWidget)
+                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import cloud, crashlog, recommend
 from ..config import OVERLAY_BGS
@@ -1058,10 +1058,10 @@ class ControlPanel(QWidget):
     STYLE_BODY = ("QWidget#body{background:%s;border:none;border-radius:10px}"
                   "QFrame#ovCard{background:rgba(14,18,28,%d);border:1px solid rgba(96,165,250,%d);border-radius:8px}"
                   "QFrame#ovMate{background:rgba(18,32,52,%d);border:1px solid rgba(96,165,250,%d);border-radius:8px}"
-                  "QLabel{color:#eef2f7;font:12px 'Microsoft YaHei UI'}"
-                  "QLineEdit{background:rgba(11,15,23,230);color:#eef2f7;border:1px solid #334155;border-radius:6px;padding:4px 8px}"
+                  "QLabel{color:#eef2f7;font:%dpx 'Microsoft YaHei UI'}"
+                  "QLineEdit{background:rgba(11,15,23,230);color:#eef2f7;border:1px solid #334155;border-radius:6px;padding:4px 8px;font:%dpx 'Microsoft YaHei UI'}"
                   "QLineEdit:focus{border-color:#4ca3ff}"
-                  "QPushButton{background:rgba(27,35,51,230);color:#e6edf7;border:1px solid #334155;border-radius:6px;padding:3px 9px}"
+                  "QPushButton{background:rgba(27,35,51,230);color:#e6edf7;border:1px solid #334155;border-radius:6px;padding:3px 9px;font:%dpx 'Microsoft YaHei UI'}"
                   "QPushButton:hover{border-color:#4ca3ff;background:#233047}"
                   "QPushButton[pill=\"true\"]{background:#1a2c44;color:#7ec0ff;border:1px solid #2b4870;border-radius:6px;padding:3px 9px;font-weight:600}"
                   "QPushButton[pill=\"true\"]:hover{background:#223a5c;border-color:#4ca3ff}"
@@ -1252,23 +1252,54 @@ class ControlPanel(QWidget):
         self.enemy_editor.hide()
         ebl.addWidget(self.enemy_editor)
 
-        info_card = QFrame()
-        info_card.setObjectName("ovCard")
-        ic_lay = QVBoxLayout(info_card)
+        self.info_card = QFrame()
+        self.info_card.setObjectName("ovCard")
+        self.info_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        ic_lay = QVBoxLayout(self.info_card)
         ic_lay.setContentsMargins(9, 7, 9, 7)
+        ic_lay.setSpacing(6)
         self.info = QLabel()
         self.info.setTextFormat(Qt.RichText)
         self.info.setWordWrap(True)
+        self.info.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.info.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self.info.setOpenExternalLinks(False)
         self.info.linkActivated.connect(self._link)
         ic_lay.addWidget(self.info)
+
+        # 显式出装操作按钮栏（仅在选定英雄后显示：一键跳过当前推荐件 / 恢复 / 取消本局推荐）
+        self.rec_action_bar = QWidget()
+        rec_lay = QHBoxLayout(self.rec_action_bar)
+        rec_lay.setContentsMargins(0, 2, 0, 0)
+        rec_lay.setSpacing(6)
+        self._current_skip_id: str = ""
+        self.btn_skip_item = QPushButton("⏭ 跳过本件")
+        self.btn_skip_item.setCursor(Qt.PointingHandCursor)
+        self.btn_skip_item.setStyleSheet(
+            "QPushButton{background:#3b2a10;color:#fde68a;border:1px solid #f59e0b;border-radius:6px;padding:3px 8px;font-weight:600}"
+            "QPushButton:hover{background:#523a14;border-color:#fbbf24}"
+        )
+        self.btn_skip_item.clicked.connect(self._click_skip_current)
+        self.btn_reset_skip = QPushButton("↺ 恢复")
+        self.btn_reset_skip.setCursor(Qt.PointingHandCursor)
+        self.btn_reset_skip.clicked.connect(lambda: self._link("reset_skip"))
+        self.btn_pause_rec = QPushButton("✕ 取消推荐")
+        self.btn_pause_rec.setCursor(Qt.PointingHandCursor)
+        self.btn_pause_rec.clicked.connect(lambda: self._link("toggle_pause_rec"))
+        rec_lay.addWidget(self.btn_skip_item)
+        rec_lay.addWidget(self.btn_reset_skip)
+        rec_lay.addStretch(1)
+        rec_lay.addWidget(self.btn_pause_rec)
+        self.rec_action_bar.hide()
+        ic_lay.addWidget(self.rec_action_bar)
+
         bl.addWidget(hero_card)
         bl.addLayout(self.cands)
         bl.addLayout(search_row)
         bl.addWidget(self.search_feedback)
         bl.addWidget(self.mate_bar)
         bl.addWidget(self.enemy_bar)
-        bl.addWidget(info_card)
+        bl.addWidget(self.info_card)
         # 详情的固定面板、常驻浮球与背景开关
         self.pin_panel_btn = QPushButton()
         self.pin_panel_btn.setToolTip("开启后右上角出装/敌方信息面板固定常驻，不再 5 秒自动收起。")
@@ -1717,13 +1748,47 @@ class ControlPanel(QWidget):
             self.mate_actions_row.addWidget(bl_btn)
         self.mate_actions_row.addStretch(1)
 
+    def _click_skip_current(self) -> None:
+        iid = getattr(self, "_current_skip_id", "") or ""
+        if iid:
+            self._link(f"skip_item:{iid}")
+
     def _apply_body_style(self) -> None:
         pct = max(25, min(100, int(getattr(self, "_opacity_pct", 85) or 85)))
         card_a = int(round(255 * pct / 100.0))
         border_a = max(35, min(140, int(round(card_a * 0.42))))
         mate_border_a = max(45, min(160, int(round(card_a * 0.52))))
         bg = self.PANEL_BG.get(self.bg_level, self.PANEL_BG["standard"])
-        self.body.setStyleSheet(self.STYLE_BODY % (bg, card_a, border_a, card_a, mate_border_a))
+        font_px = int(getattr(self, "_ui_font_px", 12) or 12)
+        btn_px = max(11, font_px - 1)
+        self.body.setStyleSheet(self.STYLE_BODY % (bg, card_a, border_a, card_a, mate_border_a, font_px, font_px, btn_px))
+
+    def _sync_resolution_scale(self, rect) -> None:
+        """按目标窗口物理分辨率自动适配浮窗字号与宽度（1080p 保持 12px/360px，2K 14px/400px，4K 15px/440px）。"""
+        user_scale = float(getattr(getattr(self.engine, "settings", None), "overlay_scale", 1.0) or 1.0)
+        user_scale = max(0.8, min(1.3, user_scale))
+        h = int(getattr(rect, "height", 0) or 0)
+        if h > 1650:
+            base_font, base_w, base_icon = 15, 440, 26
+        elif h > 1200:
+            base_font, base_w, base_icon = 14, 400, 24
+        else:
+            base_font, base_w, base_icon = 12, 360, 22
+        font_px = max(11, min(18, round(base_font * user_scale)))
+        width_px = max(320, min(520, round(base_w * user_scale)))
+        icon_px = max(20, min(30, round(base_icon * user_scale)))
+        if (
+            font_px != getattr(self, "_ui_font_px", 12)
+            or width_px != getattr(self, "_ui_width_px", 360)
+            or icon_px != getattr(self, "_ui_icon_px", 22)
+        ):
+            self._ui_font_px = font_px
+            self._ui_width_px = width_px
+            self._ui_icon_px = icon_px
+            self.body.setFixedWidth(width_px)
+            self._apply_body_style()
+            self.body.adjustSize()
+            self.body_win.adjustSize()
 
     def set_opacity_pct(self, pct: int) -> None:
         val = max(25, min(100, int(pct)))
@@ -1972,6 +2037,7 @@ class ControlPanel(QWidget):
         图标放在头像右边「在线」那一行、铃铛左边，大小跟着客户端窗口走；进游戏后优先使用用户拖动后的自定义位置，否则贴在默认角落。"""
         self._last_target_rect = rect
         self._last_in_client = in_client
+        self._sync_resolution_scale(rect)
         if getattr(self, "_dragging", False):
             return
         self._sync_no_activate()
@@ -2232,12 +2298,13 @@ class ControlPanel(QWidget):
         if d:
             active_route = int(snap.get("build_route_index") or 0)
             in_game = snap.get("phase") == "ingame"
+            icon_sz = int(getattr(self, "_ui_icon_px", 22) or 22)
             parts.extend(
                 buildview.lines(
                     d,
                     self.engine.icons,
                     show_win,
-                    size=22,
+                    size=icon_sz,
                     compact=True,
                     active_route=active_route,
                     clickable_routes=True,
@@ -2250,11 +2317,12 @@ class ControlPanel(QWidget):
             inv_confirmed = (snap.get("inventory") or {}).get("confirmed")
             owned_live = list(inv_confirmed) if inv_confirmed else list((snap.get("shop") or {}).get("owned_items") or ())
             rec = self.engine.shop_recommendations(hid, owned_items=owned_live) if hasattr(self.engine, "shop_recommendations") else None
-            if snap.get("shop_recommend_paused"):
-                parts.append(
-                    "<span style='color:#94a3b8'><b>已取消本局出装框选</b></span>　"
-                    "<a href='toggle_pause_rec' style='color:#4ade80;text-decoration:none'>[恢复推荐]</a>"
-                )
+            paused_rec = bool(snap.get("shop_recommend_paused"))
+            nxt_id = str((rec or {}).get("next_recommended_id") or "")
+            skipped_list = list((rec or {}).get("skipped_items") or ())
+            nxt_name = ""
+            if paused_rec:
+                parts.append("<span style='color:#94a3b8'><b>已取消本局出装框选</b>（点下方按钮可随时恢复）</span>")
             elif rec:
                 aug_syns = rec.get("augment_synergies") or []
                 if aug_syns:
@@ -2263,30 +2331,58 @@ class ControlPanel(QWidget):
                     s_reason = escape(str(s0.get("rule_reason") or "已选海克斯高联动"))
                     parts.append(f"<span style='color:#c084fc'><b>海克斯联动（规则·非统计）</b>：{s_reason} → <b>{s_name}</b></span>")
                 st_lbl = rec.get("stage_label") or ""
-                nxt_id = str(rec.get("next_recommended_id") or "")
                 nxt_comps = rec.get("next_components") or []
-                skipped_list = rec.get("skipped_items") or []
-                skip_links = ""
-                if nxt_id:
-                    skip_links += f"　<a href='skip_item:{escape(nxt_id)}' style='color:#fbbf24;text-decoration:none'>[跳过本件]</a>"
-                if skipped_list:
-                    skip_links += f" <a href='reset_skip' style='color:#94a3b8;text-decoration:none'>[恢复({len(skipped_list)})]</a>"
-                skip_links += " <a href='toggle_pause_rec' style='color:#f87171;text-decoration:none'>[取消推荐]</a>"
                 if nxt_comps:
                     c_txt = " + ".join(f"{escape(c.get('name') or '')}({c['price']}g)" if c.get("price") else escape(c.get("name") or "") for c in nxt_comps[:3])
-                    target_name = escape(nxt_comps[0].get("builds_into_name") or "")
+                    nxt_name = str(nxt_comps[0].get("builds_into_name") or "")
                     prefix = f"{escape(st_lbl)} · " if st_lbl else ""
-                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}合成件</b>：{c_txt} → {target_name}</span>{skip_links}")
+                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}合成件</b>：{c_txt} → {escape(nxt_name)}</span>")
                 elif nxt_id:
                     nxt_row = next((x for x in (rec.get("items") or ()) if str(x.get("item_id")) == nxt_id), None)
-                    nxt_name = escape(str((nxt_row or {}).get("name") or nxt_id))
+                    nxt_name = str((nxt_row or {}).get("name") or nxt_id)
                     prefix = f"{escape(st_lbl)} · " if st_lbl else ""
-                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}下一件</b>：{nxt_name}</span>{skip_links}")
+                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}下一件</b>：{escape(nxt_name)}</span>")
+            # 更新独立、醒目的「跳过本件 / 恢复 / 取消本局推荐」按钮栏
+            if hasattr(self, "rec_action_bar"):
+                self._current_skip_id = nxt_id
+                if paused_rec:
+                    self.btn_skip_item.hide()
+                    self.btn_reset_skip.hide()
+                    self.btn_pause_rec.setText("✓ 恢复本局推荐")
+                    self.btn_pause_rec.setStyleSheet(
+                        "QPushButton{background:#14532d;color:#bbf7d0;border:1px solid #4ade80;border-radius:6px;padding:3px 9px;font-weight:600}"
+                        "QPushButton:hover{background:#166534}"
+                    )
+                else:
+                    if nxt_id:
+                        short_n = nxt_name[:6] if nxt_name else "当前件"
+                        self.btn_skip_item.setText(f"⏭ 跳过:{short_n}")
+                        self.btn_skip_item.setToolTip(f"不想出「{nxt_name or nxt_id}」？点击立刻跳过并清除其在商店里的框选")
+                        self.btn_skip_item.show()
+                    else:
+                        self.btn_skip_item.hide()
+                    if skipped_list:
+                        self.btn_reset_skip.setText(f"↺ 恢复({len(skipped_list)})")
+                        self.btn_reset_skip.show()
+                    else:
+                        self.btn_reset_skip.hide()
+                    self.btn_pause_rec.setText("✕ 取消推荐")
+                    self.btn_pause_rec.setToolTip("本局想完全自由出装？点击立刻关闭所有商店推荐框，随时可恢复")
+                    self.btn_pause_rec.setStyleSheet(
+                        "QPushButton{background:#451a1a;color:#fecaca;border:1px solid #f87171;border-radius:6px;padding:3px 9px;font-weight:600}"
+                        "QPushButton:hover{background:#7f1d1d}"
+                    )
+                if not self.rec_action_bar.isVisible():
+                    self.rec_action_bar.show()
             rules = d.get("rule_adjustments") or []
             if rules and snap.get("settings", {}).get("enemy_rules", True):
                 r_names = "、".join(escape(r.get("name") or str(r.get("item_id") or "")) for r in rules[:3])
                 reason = escape(rules[0].get("rule_reason") or "按敌方阵容建议提前补抗性")
                 parts.append(f"<span style='color:#fbbf24'><b>阵容提示（规则·非统计）</b>：{reason} → <b>{r_names}</b></span>")
+        else:
+            self._current_skip_id = ""
+            if hasattr(self, "rec_action_bar") and not self.rec_action_bar.isHidden():
+                self.rec_action_bar.hide()
         if snap.get("vision", {}).get("blank"):
             parts.append("<span style='color:#ff7a6b'>游戏可能是全屏模式，无法识别。请在游戏内设置-窗口模式中选择无边框/窗口。</span>")
         parts.append(f"<span style='color:#8b93a7'>{data_status_html(snap.get('data', {}))}</span>")
@@ -2301,14 +2397,14 @@ class ControlPanel(QWidget):
         html = "<br>".join(parts)
         if self.info.text() != html:
             self.info.setText(html)
-            # 显式按内卡片有效宽度重算富文本高度，避免加入合成件/规则提示后底部被裁切
-            w_eff = max(260, self.body.width() - 40)
-            h_need = self.info.heightForWidth(w_eff)
-            if h_need > 0:
-                self.info.setMinimumHeight(h_need + 4)
+            # 取消固定最小高度锁，改由 Qt 按当前宽度自然贴合内容高度，彻底消除文字变少时的上下大黑边
+            self.info.setMinimumHeight(0)
             self.info.adjustSize()
+            if hasattr(self, "info_card"):
+                self.info_card.adjustSize()
             self.body.adjustSize()
-            self._place_body()  # 详情变高：往下长，位置不变
+            self.body_win.adjustSize()
+            self._place_body()  # 详情高度变化时紧贴内容收缩/展开
 
     HIDE_HINT = "收起后按钮隐藏，鼠标移过来浮现 ↗"
     HIDE_HINT_LEFT = "收起后按钮隐藏，鼠标移到左上角浮现"
