@@ -28,7 +28,7 @@ def test_mainwindow_refreshes_same_day_official_snapshot(tmp_path, monkeypatch, 
     renders = []
 
     def render(panel, show_win):
-        text = json.dumps(panel["builds"]["core"], ensure_ascii=False)
+        text = json.dumps(panel["builds"]["start"], ensure_ascii=False)
         renders.append(text)
         return text
 
@@ -42,7 +42,7 @@ def test_mainwindow_refreshes_same_day_official_snapshot(tmp_path, monkeypatch, 
         old_panel = engine.hero_panel("17")
         old = engine.store.official.snapshot
         heroes = deepcopy(old.heroes)
-        for row in heroes["17"]["builds"]["core"]:
+        for row in heroes["17"]["builds"]["start"]:
             row["items"] = ["1001"] * 3
         new = replace(old, heroes=heroes,
                       manifest={**old.manifest, "revision": old.revision + (change == "revision")},
@@ -52,7 +52,7 @@ def test_mainwindow_refreshes_same_day_official_snapshot(tmp_path, monkeypatch, 
         panel = engine.hero_panel("17")
         assert panel["date"] == old_panel["date"]
         assert panel["data_revision"] == old_panel["data_revision"]
-        assert [item["id"] for item in panel["builds"]["core"][0]["items"]] == ["1001"] * 3
+        assert [item["id"] for item in panel["builds"]["start"][0]["items"]] == ["1001"] * 3
         assert window.tab_hero.text() != old_text
         count = len(renders)
         window.refresh()
