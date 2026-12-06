@@ -170,7 +170,9 @@ def test_overlay_ingame_simplification_opacity_and_drag(tmp_path):
         assert "召唤师技能" not in info_html
         assert "推荐海克斯：" not in info_html
         assert "海克斯联动（规则·非统计）" in info_html
-        assert "skip_item:3084" in info_html
+        assert panel._current_skip_id == "3084"
+        assert not panel.rec_action_bar.isHidden()
+        assert not panel.btn_skip_item.isHidden()
 
         # 3) 外层去大灰框（border:none），保持 PANEL_BG 不变量，透明度滑块可调并持久化
         assert panel.PANEL_BG["standard"] == "#101318ee"
