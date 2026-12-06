@@ -337,6 +337,8 @@ class BadgeLayer(_Layer):
                 meta.insert(0, "未识别英雄 · 按全英雄数据")
             if meta:
                 lines.append(" · ".join(meta))
+            if r.get("crit_warning"):
+                lines.append(str(r["crit_warning"]))
             # 标题框只是标题文字那么宽（还没校准时）：字长的（尊我为王那句）按字撑开，不让底框比字窄
             w = max(170.0, x1 - x0, fm_big.horizontalAdvance(label) + 20,
                     max((fm_small.horizontalAdvance(ln) for ln in lines), default=0) + 16)
@@ -875,6 +877,8 @@ class ShopLayer(_Layer):
         """将海克斯联动或敌方针对规则转成玩家一眼能懂的短标签（替代原先晦涩的「规则」字样）。"""
         rid = str(slot.get("rule_id") or "")
         if rid.startswith("augment_"):
+            if slot.get("badge_label"):
+                return str(slot["badge_label"])
             if rid.endswith("_3081"):
                 return "命运武器"
             if rid.endswith("_1152"):
@@ -973,6 +977,10 @@ class ShopLayer(_Layer):
                 border = QColor(76, 163, 255, 190)
                 prefix = "后续" if build_stage == "late" else "选"
                 badge_txt = f"{prefix}{int(round(pick * 100))}%"
+            if not is_owned and s.get("crit_overflow"):
+                if not (is_rule and str(s.get("rule_id") or "").startswith("augment_")):
+                    border = QColor(245, 158, 11)
+                badge_txt = f"{badge_txt}·暴击溢" if len(badge_txt) <= 4 else "⚠暴击溢出"
             frame = QRect(int(x0) - 2, int(y0) - 2, int(pw) + 4, int(ph) + 4)
             p.setPen(QPen(border, 2))
             p.setBrush(Qt.NoBrush)
@@ -2396,6 +2404,13 @@ class ControlPanel(QWidget):
                 r_names = "、".join(escape(r.get("name") or str(r.get("item_id") or "")) for r in rules[:3])
                 reason = escape(rules[0].get("rule_reason") or "按敌方阵容建议提前补抗性")
                 parts.append(f"<span style='color:#fbbf24'><b>阵容提示（规则·非统计）</b>：{reason} → <b>{r_names}</b></span>")
+            stat_advice = snap.get("stat_advice")
+            if isinstance(stat_advice, dict):
+                cw = stat_advice.get("crit_warning")
+                if isinstance(cw, dict) and cw.get("detail"):
+                    parts.append(f"<span style='color:#fbbf24'><b>{escape(str(cw.get('short_badge') or '⚠ 暴击溢出'))}</b>：{escape(str(cw['detail']))}</span>")
+                if stat_advice.get("summary"):
+                    parts.append(f"<span style='color:#67e8f9'><b>750g 属性建议</b>：{escape(str(stat_advice['summary']))}</span>")
         else:
             self._current_skip_id = ""
             if hasattr(self, "rec_action_bar") and not self.rec_action_bar.isHidden():

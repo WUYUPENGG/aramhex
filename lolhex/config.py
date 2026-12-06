@@ -221,6 +221,7 @@ class Settings:
     teammate_ocr: bool = True       # 选人左下角聊天框队友 ID 识别
     lcu_readonly_history: bool = True  # 默认开启：本机 LCU 纯只读 GET 查询自己与本区队友胜率（严禁任何写操作）
     lcu_client_dir: str = ""        # 可选：手动指定 LOL 客户端目录以定位 lockfile（留空自动探测）
+    live_client_readonly: bool = True  # 默认开启：本机 127.0.0.1:2999 Live Client Data 纯只读 GET（面板实时属性、暴击溢出提醒、已购装备精准融合）
     overlay_pin_button: bool = True   # 对局中常驻显示右上角浮窗按钮（默认固定，不自动隐藏）
     overlay_pin_panel: bool = True    # 对局中默认固定展开右上角出装/双边阵容面板（不自动收起）
     teammate_api_url: str = ""      # 可选外部队友战绩摘要接口（默认空=关闭，仅存本机）

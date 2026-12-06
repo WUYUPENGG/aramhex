@@ -99,8 +99,10 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 ## 4. 不能做的事
 
 16. **游戏客户端接触红线（严格只读白名单）**：
-    - **唯一允许**：可选、可一键关闭的**本机 LCU 纯只读 `GET` 战绩查询**（`lolhex/lcu_readonly.py`，优先读 `lockfile`，国服 `lockfile` 为 0 字节时回退 Windows 标准只读 `Win32_Process` 查询 `LeagueClientUx.exe` 启动参数，代码级硬编码只允许 `GET` 与 4 条只读路径：`current-summoner`、`champ-select/v1/session`、`summoners/puuid/*`、`match-history/.../matches`，仅用于查自己与本区队友胜率及避坑预警）。
-    - **继续严禁**：任何 LCU 写操作（抢板凳英雄、自动接受、点赞、发消息、改状态）、借用客户端 Token 直连 SGP 网关、2999 Live Client 端口、读游戏进程内存、注入、模拟按键。其余画面识别一律走截屏 + 显示。
+    - **唯一允许**：
+      1. 可选、可一键关闭的**本机 LCU 纯只读 `GET` 战绩查询**（`lolhex/lcu_readonly.py`，优先读 `lockfile`，国服 `lockfile` 为 0 字节时回退 Windows 标准只读 `Win32_Process` 查询 `LeagueClientUx.exe` 启动参数，代码级硬编码只允许 `GET` 与 4 条只读路径：`current-summoner`、`champ-select/v1/session`、`summoners/puuid/*`、`match-history/.../matches`，仅用于查自己与本区队友胜率及避坑预警）。
+      2. 可选、可一键关闭的**本机 `127.0.0.1:2999` Live Client Data API 纯只读 `GET`**（`lolhex/live_client.py`，拳头官方公开局内只读接口，代码级硬编码只允许 `GET` 与 2 条只读路径：`/liveclientdata/activeplayer`、`/liveclientdata/playerlist`，仅用于获取己方面板实时属性/暴击率/金币/已购装备，提供暴击溢出预警、750g 属性锻造优先级建议与商店已购装备精准融合）。
+    - **继续严禁**：任何 LCU 写操作（抢板凳英雄、自动接受、点赞、发消息、改状态）、借用客户端 Token 直连 SGP 网关、读游戏进程内存、注入、模拟按键。其余画面识别一律走截屏 + 显示。
 17. **不把凭据写进仓库**：GitLab 的推送凭据放 macOS 钥匙串，GitHub 的放 GitHub Secrets；
     密码/token 不进代码、不进 `git config` 明文、不进 CI 日志。
 18. **不加广告、不做商用功能**：许可证要求非商用，数据源是 CC BY-NC 4.0，
@@ -130,7 +132,8 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
-| `docs/FIX_TEST25_PHASE1.md` | **第一阶段收尾与最新修复记录（`test.25`）**：LCU 队友合并优先 + `#编号` 去重修复带顿号队友丢战绩、避坑横幅防遮挡、商店接入 `hero_augment_items.json` 与紫色「命运武器/海克斯联动」框、生产代码敏感信息清理与第二阶段规划 |
+| `docs/FIX_TEST26_PHASE2.md` | **第二阶段首版交付与修复记录（`test.26`）**：本机 `127.0.0.1:2999` 纯只读实时属性接入、暴击溢出预警（含 `1336 升级：无尽之刃` 豁免）、750g 属性锻造优先级建议、13 类装备池升级海克斯（如 `1996 升级：耀光`）按英雄适配紫色框选 |
+| `docs/FIX_TEST25_PHASE1.md` | 第一阶段收尾与修复记录（`test.25`）：LCU 队友合并优先 + `#编号` 去重修复带顿号队友丢战绩、避坑横幅防遮挡、商店接入 `hero_augment_items.json` 与紫色「命运武器/海克斯联动」框、生产代码敏感信息清理与第二阶段规划 |
 | `docs/FIX_TEST21.md` | `test.21`–`test.24` 修复记录：核心三件单一真源统一、赛后大厅避坑栏、4K 浮窗缩放与独立跳过/取消按钮栏、Windows 默认管理员权限启动 |
 | `docs/FIX_TEST20.md` | `test.20` 已完成修复记录（`1341 passed, 18 skipped`）：Tab/加载页敌我判反修复、海克斯联动改出装、防装池校准、浮窗精简/透明度滑块、浮球拖拽与位置记忆 |
 | `docs/PLAN_TEST19_FIXES.md` | `test.19` 实机反馈待修清单（已全部落地于 `docs/FIX_TEST20.md`） |

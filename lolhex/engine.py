@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cloud, i18n, item_rules, lcu_readonly, recommend, team_comp, teammate_profile
+from . import cloud, i18n, item_rules, lcu_readonly, live_client, live_stats_advisor, recommend, team_comp, teammate_profile
 from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore
@@ -185,6 +185,8 @@ class Engine:
             "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表
             "skipped_items": [],   # 本局玩家在浮窗手动「跳过」的装备 ID 列表（新开局自动清空）
             "shop_recommend_paused": False,  # 本局玩家手动点击「取消推荐」时暂停商店打框（新开局自动恢复）
+            "live_stats": None,    # 本机 127.0.0.1:2999 纯只读实时面板属性/暴击/金币/已购装备
+            "stat_advice": None,   # 基于实时面板计算的 750g 属性锻造优先级与暴击溢出预警
             "build_feedback_events": [],  # 本地脱敏出装反馈事件缓冲（供后续 opt-in 上报优化统计）
         }
 
@@ -1127,8 +1129,11 @@ class Engine:
                 "low_sample": bool(info.get("low_sample", False)),
                 "source": "stats" if is_skipped else info.get("source", "stats"),
                 "rule_id": None if is_skipped else info.get("rule_id"),
+                "badge_label": None if is_skipped else info.get("badge_label"),
                 "rule_reason": None if is_skipped else info.get("rule_reason"),
                 "disclaimer": None if is_skipped else info.get("disclaimer"),
+                "crit_overflow": False if (is_skipped or is_owned) else bool(info.get("crit_overflow")),
+                "crit_warning": None if (is_skipped or is_owned) else info.get("crit_warning"),
                 "is_next": is_next,
                 "is_starter": is_starter,
                 "is_component": is_component,
@@ -1533,7 +1538,12 @@ class Engine:
                 enemy_obj = item_rules.enemy_profile(self.store, enemies, source="manual")
             if owned_items is None:
                 inv_state = self.state.get("inventory") or {}
-                owned_items = inv_state.get("confirmed") or ()
+                live_owned = (self.state.get("live_stats") or {}).get("owned_items") or ()
+                owned_items = list(dict.fromkeys([*(inv_state.get("confirmed") or ()), *live_owned]))
+            else:
+                live_owned = (self.state.get("live_stats") or {}).get("owned_items") or ()
+                if live_owned:
+                    owned_items = list(dict.fromkeys([*owned_items, *live_owned]))
             from .data.public import expand_owned_items
             owned = expand_owned_items(owned_items)
             raw_skipped = list(self.state.get("skipped_items") or ())
@@ -1597,6 +1607,10 @@ class Engine:
                         })
             rule_map = {r["item_id"]: r for r in rules}
             syn_map = {s["item_id"]: s for s in augment_synergies}
+            live_stats = self.state.get("live_stats")
+            item_crit_warn = live_stats_advisor.crit_overflow_warning(
+                live_stats, picked_augments=picked_augs, added_crit=0.25,
+            )
             items_out = []
             seen_out: set[str] = set()
             next_recommended_id = None
@@ -1607,19 +1621,23 @@ class Engine:
                 is_skipped = iid in skipped
                 syn_hit = syn_map.get(iid)
                 rule_hit = syn_hit or rule_map.get(iid)
+                crit_over = bool(item_crit_warn and not is_owned and live_stats_advisor.is_crit_item(it))
                 row = {
                     **it,
                     "owned": is_owned,
                     "skipped": is_skipped,
                     "source": "rule" if rule_hit else "stats",
                     "rule_id": rule_hit.get("rule_id") if rule_hit else None,
+                    "badge_label": rule_hit.get("badge_label") if rule_hit else None,
                     "rule_reason": rule_hit["rule_reason"] if rule_hit else None,
                     "disclaimer": rule_hit["disclaimer"] if rule_hit else None,
+                    "crit_overflow": crit_over,
+                    "crit_warning": item_crit_warn["short_badge"] if crit_over else None,
                 }
                 if next_recommended_id is None and not is_owned and not is_skipped and it.get("order") is not None:
                     next_recommended_id = iid
                 items_out.append(row)
-            # 强绑定海克斯联动装备（如 1152 钢化你心 -> 3084 心之钢）若不在英雄默认统计池里，也注入 items_out
+            # 强绑定海克斯联动装备（如 1152 钢化你心 -> 3084 心之钢 / 1996 升级耀光）若不在英雄默认统计池里，也注入 items_out
             for syn in augment_synergies:
                 siid = str(syn["item_id"])
                 if siid not in seen_out and siid not in owned and siid not in skipped:
@@ -1638,8 +1656,11 @@ class Engine:
                         "skipped": False,
                         "source": "rule",
                         "rule_id": syn.get("rule_id"),
+                        "badge_label": syn.get("badge_label"),
                         "rule_reason": syn.get("rule_reason"),
                         "disclaimer": syn.get("disclaimer"),
+                        "crit_overflow": False,
+                        "crit_warning": None,
                     })
 
             # 1) 装备联动海克斯优先提权：拿到「钢化你心」等强联动海克斯时，直接优先推荐对应核心装
@@ -1944,6 +1965,7 @@ class Engine:
             self._set(allies=list(self._last_cs_allies[:5]))
 
         if phase == "ingame":
+            self._poll_live_client_once()
             return 2.0
         if phase == "client" and win.is_foreground(client):
             self._champ_select_scan(client)
@@ -2240,7 +2262,45 @@ class Engine:
                               match_teammates=[],
                               inventory=empty_inventory_state(),
                               shop=None, picked_augments=[], skipped_items=[],
-                              shop_recommend_paused=False)
+                              shop_recommend_paused=False,
+                              live_stats=None, stat_advice=None)
+
+    def _live_reader(self) -> live_client.LiveClientReader:
+        reader = getattr(self, "_live_client_reader", None)
+        if reader is None:
+            reader = live_client.LiveClientReader(timeout_s=0.6, fail_backoff_s=2.5)
+            self._live_client_reader = reader
+        return reader
+
+    def update_live_stats(self, data: dict | None) -> dict | None:
+        """更新本机 2999 实时面板属性并立即重算 750g 属性建议与暴击溢出预警。"""
+        if not isinstance(data, dict):
+            self._set(live_stats=None, stat_advice=None)
+            return None
+        with self._lock:
+            hid = self.state.get("hero_id")
+            picked_augs = list(self.state.get("picked_augments") or ())
+        hero_obj = (self.store.heroes or {}).get(str(hid)) if hid else None
+        hero_roles = list((hero_obj or {}).get("roles") or ())
+        advice = live_stats_advisor.recommend_stat_anvil(
+            data, hero_roles=hero_roles, picked_augments=picked_augs,
+        )
+        self._set(live_stats=data, stat_advice=advice)
+        return advice
+
+    def _poll_live_client_once(self) -> None:
+        """局内轻量轮询本机 127.0.0.1:2999 纯只读接口；未开启或不可达时静默回退。"""
+        if not getattr(self.settings, "live_client_readonly", True):
+            if self.state.get("live_stats") is not None or self.state.get("stat_advice") is not None:
+                self._set(live_stats=None, stat_advice=None)
+            return
+        try:
+            data = self._live_reader().poll()
+        except Exception:
+            log.debug("本机 2999 实时属性读取跳过", exc_info=True)
+            return
+        if data is not None:
+            self.update_live_stats(data)
 
     def _on_game_end(self) -> None:
         # 赛后大厅保留上局队友，方便对局结束后一键拉黑/避坑与登记胜负
@@ -2736,6 +2796,20 @@ class Engine:
             return None
         with getattr(self.store, "_lock", nullcontext()):
             ev = recommend.evaluate(self.store, hid, slots, self.settings.smoothing_games)
+            # 若已获取本机 2999 实时属性，为会导致暴击溢出的暴击类海克斯卡附加预警标记
+            live_stats = self.state.get("live_stats")
+            picked_augs = list(self.state.get("picked_augments") or ())
+            aug_crit_warn = live_stats_advisor.crit_overflow_warning(
+                live_stats, picked_augments=picked_augs, added_crit=0.25,
+            )
+            if aug_crit_warn and isinstance(ev, dict):
+                augs_dict = getattr(self.store, "augments", None) or {}
+                for slot_r in (ev.get("slots") or ()):
+                    aid = slot_r.get("augment_id")
+                    meta = augs_dict.get(str(aid)) if aid else None
+                    if live_stats_advisor.is_crit_augment(aid, meta):
+                        slot_r["crit_warning"] = aug_crit_warn["short_badge"]
+                        slot_r["crit_warning_detail"] = aug_crit_warn["detail"]
         context = offer.get("_scan_context")
         if context and (invalid := self._scan_invalid_reason(context)):
             self._discard_scan(self._detector, context, invalid)

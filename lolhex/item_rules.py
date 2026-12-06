@@ -703,7 +703,9 @@ def recommend_augment_synergy_items(
     if not isinstance(syn_cfg, dict):
         syn_cfg = {}
     picked = {str(a) for a in picked_augments if a}
-    excluded = {str(x) for x in (owned_items or ())} | {str(x) for x in (skipped_items or ())}
+    owned = {str(x) for x in (owned_items or ())}
+    skipped = {str(x) for x in (skipped_items or ())}
+    excluded = owned | skipped
     all_by_id = {str(it["item_id"]): it for it in (shop_stats.get("items") or ()) if it.get("item_id")}
     by_id = {
         str(it["item_id"]): it
@@ -738,6 +740,61 @@ def recommend_augment_synergy_items(
         })
         if len(out) >= limit:
             return out
+
+    # 1.5) 装备池升级海克斯（如 1996 升级：耀光 -> 按英雄自身出装选取率×胜率从耀光成装池挑出最适配 1 件）
+    pool_cfg = kb.get("item_pool_synergies") if isinstance(kb, dict) else None
+    if isinstance(pool_cfg, dict):
+        for aug_id, cfg in pool_cfg.items():
+            if not isinstance(cfg, dict) or str(aug_id) not in picked:
+                continue
+            pool_entries = [
+                p for p in (cfg.get("pool_items") or ())
+                if isinstance(p, dict) and p.get("item_id")
+            ]
+            if not pool_entries:
+                continue
+            pool_ids = {str(p["item_id"]) for p in pool_entries}
+            # 已经出了池中任意一件对应成装，就不再重复催促
+            if owned & pool_ids:
+                continue
+            candidates = [
+                (idx, p, all_by_id.get(str(p["item_id"])) or {})
+                for idx, p in enumerate(pool_entries)
+                if str(p["item_id"]) not in excluded and str(p["item_id"]) not in seen
+            ]
+            if not candidates:
+                continue
+            candidates.sort(
+                key=lambda item: (
+                    1 if (item[2].get("pick") or 0) > 0 else 0,
+                    float(item[2].get("pick") or 0.0) * max(0.3, float(item[2].get("win") or 0.5)),
+                    float(item[2].get("win") or 0.0),
+                    -item[0],
+                ),
+                reverse=True,
+            )
+            _, best_p, best_it = candidates[0]
+            iid = str(best_p["item_id"])
+            label = str(cfg.get("label") or cfg.get("augment_name") or "海克斯联动")
+            note = str(cfg.get("note") or "与已选升级海克斯联动")
+            seen.add(iid)
+            out.append({
+                "item_id": iid,
+                "name": best_it.get("name") or best_p.get("name") or iid,
+                "icon": best_it.get("icon"),
+                "source": "rule",
+                "disclaimer": RULE_DISCLAIMER,
+                "rule_id": f"augment_pool_{aug_id}",
+                "badge_label": label,
+                "rule_reason": f"{label}：{note}",
+                "priority_override": bool(cfg.get("priority_override", True)),
+                "base_pick": best_it.get("pick"),
+                "base_win": best_it.get("win"),
+                "base_games": best_it.get("games"),
+                "low_sample": False,
+            })
+            if len(out) >= limit:
+                return out
 
     # 2) 流派联动海克斯：从英雄自身常出成装池中匹配对应流派提权装备
     for syn_id, cfg in syn_cfg.items():

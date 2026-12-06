@@ -105,6 +105,7 @@
       "items_by_role": {
         "tank": [
           {"item_id": "2504", "stage": "complete", "note": "法术护盾极克长手 Poke"},
+          {"item_id": "3065", "stage": "complete", "note": "高魔抗+治疗护盾增幅，团战续航核心"},
           {"item_id": "4401", "stage": "complete", "note": "克高频持续灼烧/面具火炬"}
         ],
         "ad": [
@@ -139,8 +140,9 @@
           {"item_id": "3139", "stage": "complete", "note": "解控水银防强开点控"}
         ],
         "tank": [
-          {"item_id": "2502", "stage": "complete", "note": "2800g 团战持续回血+护甲"},
-          {"item_id": "3075", "stage": "complete", "note": "反伤+重伤限制物理突进"}
+          {"item_id": "3143", "stage": "complete", "note": "高护甲+减暴击伤害，稳克物理核心"},
+          {"item_id": "3075", "stage": "complete", "note": "反伤+重伤限制物理突进"},
+          {"item_id": "3110", "stage": "complete", "note": "高护甲+光环减攻速，性价比极高"}
         ]
       }
     }
@@ -175,6 +177,86 @@
       "augment_ids": ["1225"],
       "boost_items": ["3153", "3124", "3091", "3032", "6672"],
       "note": "双刀流优先特效与高攻速核心"
+    }
+  },
+  "item_pool_synergies": {
+    "1996": {
+      "label": "升级耀光",
+      "pool_items": ["3078", "3100", "6662", "3508", "2510"],
+      "priority_override": true,
+      "note": "按当前英雄出装率优先推荐最契合的咒刃成装（三项/巫妖/冰拳/夺萃/黄昏）"
+    },
+    "1319": {
+      "label": "升级献祭",
+      "pool_items": ["3068", "6664"],
+      "priority_override": true,
+      "note": "按当前英雄出装率优先推荐日炎圣盾或璀璨回响"
+    },
+    "1318": {
+      "label": "升级中娅",
+      "pool_items": ["3157"],
+      "priority_override": true,
+      "note": "中娅沙漏冷却大幅降低且可移动，优先出中娅沙漏"
+    },
+    "1320": {
+      "label": "升级收集者",
+      "pool_items": ["6676"],
+      "priority_override": true,
+      "note": "收集者斩杀阈值提升并给额外金币，优先出收集者"
+    },
+    "1336": {
+      "label": "升级无尽",
+      "pool_items": ["3031"],
+      "priority_override": true,
+      "note": "装备无尽之刃后按暴击率造成额外暴击伤害（不怕暴击溢出）"
+    },
+    "1338": {
+      "label": "升级狂妄",
+      "pool_items": ["126697", "6697"],
+      "priority_override": true,
+      "note": "强绑定升级狂妄，优先出狂妄"
+    },
+    "1340": {
+      "label": "升级米凯尔",
+      "pool_items": ["3222"],
+      "priority_override": true,
+      "note": "强绑定升级米凯尔的祝福"
+    },
+    "1379": {
+      "label": "升级花晓",
+      "pool_items": ["124011", "4011"],
+      "priority_override": true,
+      "note": "强绑定升级花晓之剑，高攻速与治疗加成"
+    },
+    "1411": {
+      "label": "升级反甲",
+      "pool_items": ["3075"],
+      "priority_override": true,
+      "note": "强绑定升级荆棘之甲"
+    },
+    "2140": {
+      "label": "升级贪欲",
+      "pool_items": ["3074"],
+      "priority_override": true,
+      "note": "技能触发顺劈并提升吸血，优先出贪欲九头蛇"
+    },
+    "2143": {
+      "label": "升级焚天",
+      "pool_items": ["6610"],
+      "priority_override": true,
+      "note": "焚天冷却大幅缩短并按已损生命治疗，优先出焚天"
+    },
+    "2157": {
+      "label": "升级死舞",
+      "pool_items": ["6333"],
+      "priority_override": true,
+      "note": "强绑定升级死亡之舞"
+    },
+    "3150": {
+      "label": "升级风暴",
+      "pool_items": ["4646"],
+      "priority_override": true,
+      "note": "风暴狂涌范围引爆按最大生命造成伤害，优先出风暴狂涌"
     }
   }
 }

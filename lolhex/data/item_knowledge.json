@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated": "2026-12-05",
+  "generated": "2026-12-06",
   "patch": "16.23",
   "dataset_seq": 24,
   "dataset_snapshot": "2026-12-01T18:00:00+08:00",
@@ -1438,13 +1438,13 @@
           },
           {
             "item_id": "3065",
-            "name": "振奋铠甲",
+            "name": "振奋盔甲",
             "price": 2700,
             "stage": "complete",
-            "win": 0.4965,
-            "games": 18200000,
-            "heroes_5pct": 42,
-            "note": "绿甲高魔抗+强化回血护盾，对抗 AP 阵容核心防装"
+            "win": 0.5013,
+            "games": 24203644,
+            "heroes_5pct": 60,
+            "note": "高魔抗+治疗护盾增幅，团战续航核心"
           },
           {
             "item_id": "4401",
@@ -1589,7 +1589,7 @@
             "win": 0.4765,
             "games": 13842572,
             "heroes_5pct": 47,
-            "note": "高额护甲+暴击减伤，对抗多 AD 首选防装"
+            "note": "高护甲+减暴击伤害，稳克物理核心"
           },
           {
             "item_id": "3075",
@@ -1599,7 +1599,7 @@
             "win": 0.4779,
             "games": 20407161,
             "heroes_5pct": 47,
-            "note": "高性价比护甲+反伤重伤，限制物理突进与普攻"
+            "note": "反伤+重伤限制物理突进"
           },
           {
             "item_id": "3110",
@@ -1609,7 +1609,7 @@
             "win": 0.5098,
             "games": 3847928,
             "heroes_5pct": 16,
-            "note": "2500g 高护甲+减攻速光环，克多 AD 持续输出"
+            "note": "高护甲+光环减攻速，性价比极高"
           }
         ]
       }
@@ -1859,6 +1859,245 @@
         }
       ],
       "note": "双刀流优先特效与高攻速核心"
+    }
+  },
+  "item_pool_synergies": {
+    "1996": {
+      "augment_id": "1996",
+      "augment_name": "升级：耀光",
+      "label": "升级耀光",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3078",
+          "name": "三相之力",
+          "price": 3333,
+          "win": 0.5025
+        },
+        {
+          "item_id": "3100",
+          "name": "巫妖之祸",
+          "price": 2900,
+          "win": 0.4981
+        },
+        {
+          "item_id": "6662",
+          "name": "冰脉护手",
+          "price": 2900,
+          "win": 0.5112
+        },
+        {
+          "item_id": "3508",
+          "name": "夺萃之镰",
+          "price": 3050,
+          "win": 0.5052
+        },
+        {
+          "item_id": "2510",
+          "name": "黄昏与黎明",
+          "price": 3100,
+          "win": 0.5343
+        }
+      ],
+      "note": "按当前英雄出装率优先推荐最契合的咒刃成装（三项/巫妖/冰拳/夺萃/黄昏）"
+    },
+    "1319": {
+      "augment_id": "1319",
+      "augment_name": "升级：献祭",
+      "label": "升级献祭",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3068",
+          "name": "日炎圣盾",
+          "price": 2800,
+          "win": 0.5108
+        },
+        {
+          "item_id": "6664",
+          "name": "璀璨回响",
+          "price": 2800,
+          "win": 0.5039
+        }
+      ],
+      "note": "按当前英雄出装率优先推荐日炎圣盾或璀璨回响"
+    },
+    "1318": {
+      "augment_id": "1318",
+      "augment_name": "升级：中娅",
+      "label": "升级中娅",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3157",
+          "name": "中娅沙漏",
+          "price": 3250,
+          "win": 0.476
+        }
+      ],
+      "note": "中娅沙漏冷却大幅降低且可移动，优先出中娅沙漏"
+    },
+    "1320": {
+      "augment_id": "1320",
+      "augment_name": "升级：收集者",
+      "label": "升级收集者",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "6676",
+          "name": "收集者",
+          "price": 3000,
+          "win": 0.488
+        }
+      ],
+      "note": "收集者斩杀阈值提升并给额外金币，优先出收集者"
+    },
+    "1336": {
+      "augment_id": "1336",
+      "augment_name": "升级：无尽之刃",
+      "label": "升级无尽",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3031",
+          "name": "无尽之刃",
+          "price": 3500,
+          "win": 0.5037
+        }
+      ],
+      "note": "装备无尽之刃后按暴击率造成额外暴击伤害（不怕暴击溢出）"
+    },
+    "1338": {
+      "augment_id": "1338",
+      "augment_name": "升级：狂妄",
+      "label": "升级狂妄",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "126697",
+          "name": "狂妄",
+          "price": 2950,
+          "win": 0.4935
+        },
+        {
+          "item_id": "6697",
+          "name": "狂妄",
+          "price": 2800,
+          "win": null
+        }
+      ],
+      "note": "强绑定升级狂妄，优先出狂妄"
+    },
+    "1340": {
+      "augment_id": "1340",
+      "augment_name": "升级：米凯尔的祝福",
+      "label": "升级米凯尔",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3222",
+          "name": "米凯尔的祝福",
+          "price": 2300,
+          "win": 0.5206
+        }
+      ],
+      "note": "强绑定升级米凯尔的祝福"
+    },
+    "1379": {
+      "augment_id": "1379",
+      "augment_name": "升级：花晓之剑",
+      "label": "升级花晓",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "124011",
+          "name": "花晓之剑",
+          "price": 2350,
+          "win": 0.5386
+        },
+        {
+          "item_id": "4011",
+          "name": "花晓之剑",
+          "price": 2500,
+          "win": null
+        }
+      ],
+      "note": "强绑定升级花晓之剑，高攻速与治疗加成"
+    },
+    "1411": {
+      "augment_id": "1411",
+      "augment_name": "升级：荆棘之甲",
+      "label": "升级反甲",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3075",
+          "name": "荆棘之甲",
+          "price": 2450,
+          "win": 0.4779
+        }
+      ],
+      "note": "强绑定升级荆棘之甲"
+    },
+    "2140": {
+      "augment_id": "2140",
+      "augment_name": "升级：贪欲九头蛇",
+      "label": "升级贪欲",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "3074",
+          "name": "贪欲九头蛇",
+          "price": 3300,
+          "win": 0.5095
+        }
+      ],
+      "note": "技能触发顺劈并提升吸血，优先出贪欲九头蛇"
+    },
+    "2143": {
+      "augment_id": "2143",
+      "augment_name": "升级：焚天",
+      "label": "升级焚天",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "6610",
+          "name": "焚天",
+          "price": 3100,
+          "win": 0.4734
+        }
+      ],
+      "note": "焚天冷却大幅缩短并按已损生命治疗，优先出焚天"
+    },
+    "2157": {
+      "augment_id": "2157",
+      "augment_name": "升级：死亡之舞",
+      "label": "升级死舞",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "6333",
+          "name": "死亡之舞",
+          "price": 3300,
+          "win": 0.5301
+        }
+      ],
+      "note": "强绑定升级死亡之舞"
+    },
+    "3150": {
+      "augment_id": "3150",
+      "augment_name": "升级：风暴狂涌",
+      "label": "升级风暴",
+      "priority_override": true,
+      "pool_items": [
+        {
+          "item_id": "4646",
+          "name": "风暴狂涌",
+          "price": 2800,
+          "win": 0.4894
+        }
+      ],
+      "note": "风暴狂涌范围引爆按最大生命造成伤害，优先出风暴狂涌"
     }
   },
   "trap_items": [

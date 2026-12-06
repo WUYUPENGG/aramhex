@@ -205,6 +205,31 @@ def build_knowledge(
             "note": cfg.get("note") or "",
         }
 
+    # 3.5) 富化「升级类/装备池联动」海克斯知识（如 1996 升级：耀光 → 按英雄出装概率选三项/巫妖/冰拳等）
+    item_pool_synergies: dict[str, dict] = {}
+    for aug_id, cfg in (rules.get("item_pool_synergies") or {}).items():
+        aid = str(aug_id)
+        if aid not in static_augs:
+            continue
+        pool_list = []
+        for iid in cfg.get("pool_items") or ():
+            info = _item_info(str(iid))
+            pool_list.append({
+                "item_id": info["item_id"],
+                "name": info["name"],
+                "price": info["price"],
+                "win": info["win"],
+            })
+        if pool_list:
+            item_pool_synergies[aid] = {
+                "augment_id": aid,
+                "augment_name": (static_augs.get(aid) or {}).get("name") or aid,
+                "label": cfg.get("label") or (static_augs.get(aid) or {}).get("name") or aid,
+                "priority_override": bool(cfg.get("priority_override", True)),
+                "pool_items": pool_list,
+                "note": cfg.get("note") or "",
+            }
+
     # 4) 自动计算低性价比成装陷阱表（局数高但胜率显著偏低）
     trap_cfg = rules.get("trap_thresholds") or {}
     min_trap_games = int(trap_cfg.get("min_games", 200_000))
@@ -237,6 +262,7 @@ def build_knowledge(
         "high_value_pool": high_value_pool,
         "counter_scenarios": counter_scenarios,
         "augment_synergies": augment_synergies,
+        "item_pool_synergies": item_pool_synergies,
         "trap_items": trap_items,
     }
 
