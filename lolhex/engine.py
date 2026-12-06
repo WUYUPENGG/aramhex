@@ -181,7 +181,9 @@ class Engine:
             "shop": None,          # 模块 B：商店打开时的装备框选状态
             "build_route_index": 0,  # 当前选中的核心三件出装路线索引（0=默认推荐，1/2=胜率备选路线）
             "build_route_items": None,  # 玩家在浮窗点击某条路线时的精确 3 件装备 ID，确保所见即所框
-            "picked_augments": [], # 模块 D 预留：已选海克斯 ID 列表
+            "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表
+            "skipped_items": [],   # 本局玩家在浮窗手动「跳过」的装备 ID 列表（新开局自动清空）
+            "build_feedback_events": [],  # 本地脱敏出装反馈事件缓冲（供后续 opt-in 上报优化统计）
         }
 
     # ---------- 生命周期 ----------
@@ -255,6 +257,7 @@ class Engine:
                 hero_candidates=[],
                 build_route_index=0,
                 build_route_items=None,
+                skipped_items=[],
             )
         else:
             self._set(hero_id=hid, hero_source="manual" if hid else None, hero_candidates=[])
@@ -506,6 +509,8 @@ class Engine:
             item_bank,
             kda_reader=kda_reader,
             skip_chrome_gate=skip_chrome_gate,
+            my_hero_id=self.state.get("hero_id"),
+            known_ally_ids=self._known_ally_ids(),
         )
         if not raw.get("open"):
             return None
@@ -916,6 +921,7 @@ class Engine:
                 getattr(self, "_icon_bank", None),
                 name_reader=reader,
                 my_hero_id=self.state.get("hero_id"),
+                known_ally_ids=self._known_ally_ids(),
             )
             found = res["enemies"]
             ally_ids = [str(s["hero_id"]) for s in (res.get("allies") or ()) if isinstance(s, dict) and s.get("hero_id")]
@@ -1386,6 +1392,68 @@ class Engine:
             rows.sort(key=lambda x: (x[0], x[1], x[2]))
             return [r[3] for r in rows[: max(1, int(limit))]]
 
+    def skip_recommended_item(self, item_id: str | None = None) -> list[str]:
+        """本局跳过指定装备（未传 item_id 时跳过当前 next_recommended_id），并记录本地脱敏反馈事件。"""
+        target_id = str(item_id).strip() if item_id else ""
+        if not target_id:
+            rec = self.shop_recommendations()
+            target_id = str((rec or {}).get("next_recommended_id") or "").strip()
+        if not target_id:
+            return list(self.state.get("skipped_items") or ())
+        with self._lock:
+            skipped = list(self.state.get("skipped_items") or ())
+            if target_id not in skipped:
+                skipped.append(target_id)
+                self.state["skipped_items"] = skipped
+                enemies_prof = ((self.state.get("enemies") or {}).get("profile") or {})
+                ev = {
+                    "event": "skip_item",
+                    "ts": round(time.time(), 1),
+                    "hero_id": self.state.get("hero_id"),
+                    "item_id": target_id,
+                    "picked_augments": list(self.state.get("picked_augments") or ()),
+                    "enemy_tags": list(enemies_prof.get("tags") or ()),
+                    "owned_items": list((self.state.get("inventory") or {}).get("confirmed") or ()),
+                }
+                buf = list(self.state.get("build_feedback_events") or ())
+                buf.append(ev)
+                self.state["build_feedback_events"] = buf[-50:]
+            self._shop_memo = None
+            self._panel_cache = (None, None)
+            return list(self.state["skipped_items"])
+
+    def reset_skipped_items(self) -> None:
+        """恢复本局所有已跳过的推荐装备。"""
+        with self._lock:
+            self.state["skipped_items"] = []
+            self._shop_memo = None
+            self._panel_cache = (None, None)
+
+    def set_picked_augments(self, augment_ids: list[str] | set[str] | tuple[str, ...]) -> list[str]:
+        """设置本局已选海克斯 ID 列表（去重，最多 6 个），触发海克斯联动出装重算。"""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in augment_ids or ():
+            aid = str(raw).strip()
+            if aid and aid not in seen:
+                seen.add(aid)
+                cleaned.append(aid)
+                if len(cleaned) >= 6:
+                    break
+        with self._lock:
+            self.state["picked_augments"] = cleaned
+            self._shop_memo = None
+            self._panel_cache = (None, None)
+            return list(cleaned)
+
+    def add_picked_augment(self, augment_id: str) -> list[str]:
+        """追加单个本局已选海克斯 ID。"""
+        cur = list(self.state.get("picked_augments") or ())
+        aid = str(augment_id or "").strip()
+        if aid and aid not in cur:
+            cur.append(aid)
+        return self.set_picked_augments(cur)
+
     def shop_recommendations(
         self,
         hero_id: str | None = None,
@@ -1418,22 +1486,11 @@ class Engine:
             if owned_items is None:
                 inv_state = self.state.get("inventory") or {}
                 owned_items = inv_state.get("confirmed") or ()
-            owned = {str(x) for x in (owned_items or ())}
-            # 同源装备等价扩展：大乱斗/峡谷同图标 ID 变体 + 女神泪进化成装（买了进化体即视为已持有原件）
-            _EQUIV_ITEMS = (
-                ("126697", "6697"),  # 狂妄
-                ("123430", "3430"),  # 毁坏仪式
-                ("124011", "4011"),  # 花晓之剑
-                ("8010", "4010"),    # 放血者的诅咒
-                ("3004", "3042"),    # 魔宗 ↔ 魔切
-                ("3003", "3040"),    # 大天使之杖 ↔ 炽天使之拥
-                ("3119", "3121"),    # 凛冬之临 ↔ 末日寒冬
-                ("2526", "2530"),    # 耳语头环 ↔ 歌之权冠
-            )
-            for a_id, b_id in _EQUIV_ITEMS:
-                if a_id in owned or b_id in owned:
-                    owned.add(a_id)
-                    owned.add(b_id)
+            from .data.public import expand_owned_items
+            owned = expand_owned_items(owned_items)
+            raw_skipped = list(self.state.get("skipped_items") or ())
+            skipped = expand_owned_items(raw_skipped)
+            excluded = owned | skipped
             hero_obj = (self.store.heroes or {}).get(hid) or {}
             enemy_rules_on = getattr(self.settings, "enemy_rules", True)
             rules = (
@@ -1441,7 +1498,7 @@ class Engine:
                     stats,
                     enemy_obj,
                     hero_roles=hero_obj.get("roles") or [],
-                    owned_items=owned,
+                    owned_items=excluded,
                 )
                 if enemy_rules_on and enemy_obj
                 else []
@@ -1450,36 +1507,86 @@ class Engine:
                 item_rules.recommend_counter_tips(
                     enemy_obj,
                     hero_roles=hero_obj.get("roles") or [],
-                    owned_items=owned,
+                    owned_items=excluded,
                 )
                 if enemy_rules_on and enemy_obj
                 else []
             )
+            picked_augs = list(self.state.get("picked_augments") or ())
             augment_synergies = item_rules.recommend_augment_synergy_items(
                 stats,
-                self.state.get("picked_augments") or (),
+                picked_augs,
                 owned_items=owned,
+                skipped_items=skipped,
             )
             rule_map = {r["item_id"]: r for r in rules}
+            syn_map = {s["item_id"]: s for s in augment_synergies}
             items_out = []
+            seen_out: set[str] = set()
             next_recommended_id = None
             for it in stats["items"]:
                 iid = str(it["item_id"])
+                seen_out.add(iid)
                 is_owned = iid in owned
-                rule_hit = rule_map.get(iid)
+                is_skipped = iid in skipped
+                syn_hit = syn_map.get(iid)
+                rule_hit = syn_hit or rule_map.get(iid)
                 row = {
                     **it,
                     "owned": is_owned,
+                    "skipped": is_skipped,
                     "source": "rule" if rule_hit else "stats",
                     "rule_id": rule_hit.get("rule_id") if rule_hit else None,
                     "rule_reason": rule_hit["rule_reason"] if rule_hit else None,
                     "disclaimer": rule_hit["disclaimer"] if rule_hit else None,
                 }
-                if next_recommended_id is None and not is_owned and it.get("order") is not None:
+                if next_recommended_id is None and not is_owned and not is_skipped and it.get("order") is not None:
                     next_recommended_id = iid
                 items_out.append(row)
+            # 强绑定海克斯联动装备（如 1152 钢化你心 -> 3084 心之钢）若不在英雄默认统计池里，也注入 items_out
+            for syn in augment_synergies:
+                siid = str(syn["item_id"])
+                if siid not in seen_out and siid not in owned and siid not in skipped:
+                    seen_out.add(siid)
+                    items_out.insert(0, {
+                        "item_id": siid,
+                        "name": syn.get("name") or siid,
+                        "icon": syn.get("icon"),
+                        "category": "complete_equipment",
+                        "order": None,
+                        "win": syn.get("base_win"),
+                        "pick": syn.get("base_pick"),
+                        "games": syn.get("base_games"),
+                        "low_sample": False,
+                        "owned": False,
+                        "skipped": False,
+                        "source": "rule",
+                        "rule_id": syn.get("rule_id"),
+                        "rule_reason": syn.get("rule_reason"),
+                        "disclaimer": syn.get("disclaimer"),
+                    })
+
+            # 1) 装备联动海克斯优先提权：拿到「钢化你心」等强联动海克斯时，直接优先推荐对应核心装
+            syn_priority = next(
+                (str(s["item_id"]) for s in augment_synergies if s.get("priority_override") and str(s["item_id"]) not in excluded),
+                None,
+            )
+            if syn_priority:
+                next_recommended_id = syn_priority
+            else:
+                # 2) 阶段门控敌方针对：已出 >= 2 件完整成装时，允许高优先级敌方防装/穿透装超过第 3 件默认装
+                complete_ids = self._complete_item_ids()
+                owned_complete = sum(1 for x in (owned_items or ()) if str(x) in complete_ids)
+                if owned_complete >= 2 and rules:
+                    rule_pick = next((str(r["item_id"]) for r in rules if str(r["item_id"]) not in excluded), None)
+                    if rule_pick:
+                        next_recommended_id = rule_pick
+
             if next_recommended_id is None:
-                first_unowned = next((x["item_id"] for x in items_out if not x["owned"] and not x["low_sample"]), None)
+                first_unowned = next(
+                    (x["item_id"] for x in items_out if not x["owned"] and not x.get("skipped") and not x["low_sample"]),
+                    None,
+                )
                 next_recommended_id = first_unowned
             next_row = next((x for x in items_out if x["item_id"] == next_recommended_id), None)
             next_order = (next_row or {}).get("order")
@@ -1518,6 +1625,8 @@ class Engine:
                 "core_builds": stats["core_builds"],
                 "active_route_index": int(stats.get("active_route_index") or 0),
                 "owned_items": sorted(owned),
+                "skipped_items": sorted(raw_skipped),
+                "picked_augments": picked_augs,
                 "next_recommended_id": next_recommended_id,
                 "build_stage": build_stage,
                 "stage_label": stage_label,
@@ -2054,7 +2163,7 @@ class Engine:
                               allies=[], enemies=None, scoreboard=None,
                               match_teammates=[],
                               inventory=empty_inventory_state(),
-                              shop=None, picked_augments=[])
+                              shop=None, picked_augments=[], skipped_items=[])
 
     def _on_game_end(self) -> None:
         self._clear_selection()

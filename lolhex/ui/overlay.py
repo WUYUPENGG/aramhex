@@ -19,7 +19,7 @@ from html import escape
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QVBoxLayout, QWidget)
+                               QSlider, QVBoxLayout, QWidget)
 
 from .. import cloud, crashlog, recommend
 from ..config import OVERLAY_BGS
@@ -1050,18 +1050,22 @@ class ControlPanel(QWidget):
     # 半透明约 83%（Oil UI 墨石暗色卡片），不透明 100%
     PANEL_BG = {"standard": "#101318ee", "dark": "#d4111622", "solid": "#ff111622"}
     bg_picked = Signal(str)  # 详情里点了「背景」按钮：要换成的那档，主界面存设置、生效
+    opacity_changed = Signal(int)  # 详情里拖动「透明度」滑块：25–100，持久化到设置
     pin_toggled = Signal(bool)  # 详情里切换「常驻浮球」：对局中不自动隐藏小圆球
     pin_panel_toggled = Signal(bool)  # 详情里切换「固定面板」：展开后常驻右上角不自动收起
-    STYLE_BODY = ("QWidget#body{background:%s;border:1px solid #3b4b63;border-radius:10px}"
-                  "QFrame#ovCard{background:rgba(14,18,28,236);border:1px solid rgba(96,165,250,85);border-radius:8px}"
-                  "QFrame#ovMate{background:rgba(18,32,52,238);border:1px solid rgba(96,165,250,115);border-radius:8px}"
+    STYLE_BODY = ("QWidget#body{background:%s;border:none;border-radius:10px}"
+                  "QFrame#ovCard{background:rgba(14,18,28,%d);border:1px solid rgba(96,165,250,%d);border-radius:8px}"
+                  "QFrame#ovMate{background:rgba(18,32,52,%d);border:1px solid rgba(96,165,250,%d);border-radius:8px}"
                   "QLabel{color:#eef2f7;font:12px 'Microsoft YaHei UI'}"
                   "QLineEdit{background:rgba(11,15,23,230);color:#eef2f7;border:1px solid #334155;border-radius:6px;padding:4px 8px}"
                   "QLineEdit:focus{border-color:#4ca3ff}"
                   "QPushButton{background:rgba(27,35,51,230);color:#e6edf7;border:1px solid #334155;border-radius:6px;padding:3px 9px}"
                   "QPushButton:hover{border-color:#4ca3ff;background:#233047}"
                   "QPushButton[pill=\"true\"]{background:#1a2c44;color:#7ec0ff;border:1px solid #2b4870;border-radius:6px;padding:3px 9px;font-weight:600}"
-                  "QPushButton[pill=\"true\"]:hover{background:#223a5c;border-color:#4ca3ff}")
+                  "QPushButton[pill=\"true\"]:hover{background:#223a5c;border-color:#4ca3ff}"
+                  "QSlider::groove:horizontal{height:4px;background:rgba(148,163,184,90);border-radius:2px}"
+                  "QSlider::handle:horizontal{width:12px;height:12px;margin:-4px 0;border-radius:6px;background:#60a5fa}"
+                  "QSlider::sub-page:horizontal{background:#60a5fa;border-radius:2px}")
 
     BTN_STYLE = ("QPushButton{background:#141822ee;color:#e7c35a;border:1px solid #3a4558;border-radius:%dpx}"
                  "QPushButton:hover{border-color:#4ca3ff}")
@@ -1091,6 +1095,12 @@ class ControlPanel(QWidget):
         self._reveal_until = 0.0
         self._reveal_target = None
         self._names = {}
+        self._drag_press_global: QPoint | None = None
+        self._drag_win_origin: QPoint | None = None
+        self._dragging = False
+        self._suppress_next_click = False
+        self._last_target_rect = None
+        self._last_in_client = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
@@ -1098,11 +1108,12 @@ class ControlPanel(QWidget):
         self.btn = QPushButton()
         self.btn.setIcon(app_icon())
         self.btn.setIconSize(QSize(30, 30))
-        self.btn.setToolTip("海斗帮手：点击展开/收起")
+        self.btn.setToolTip("海斗帮手：点击展开/收起，按住拖动可自由移动位置")
         self.btn.setFixedSize(40, 40)
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.setStyleSheet(self.BTN_STYLE % 20)
         self.btn.clicked.connect(self._click_toggle)
+        self.btn.installEventFilter(self)
 
         # 详情：单独的窗口（属于图标窗口，跟着它一起关），贴在图标下面
         self.body_win = QWidget(self, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -1114,10 +1125,11 @@ class ControlPanel(QWidget):
         self.body.setObjectName("body")
         self.body.setAttribute(Qt.WA_StyledBackground)
         self.bg_level = "standard"
-        self.body.setStyleSheet(self.STYLE_BODY % self.PANEL_BG[self.bg_level])
+        self._opacity_pct = max(25, min(100, int(getattr(engine.settings, "overlay_opacity", 85) or 85)))
+        self._apply_body_style()
         self.body.setFixedWidth(360)
         bl = QVBoxLayout(self.body)
-        bl.setContentsMargins(10, 10, 10, 10)
+        bl.setContentsMargins(4, 4, 4, 4)
         bl.setSpacing(6)
         # 英雄：高清头像 + 识别结果 / 候选 / 搜索手动选（内嵌清晰深色卡片底，透明模式下也清晰可读）
         hero_card = QFrame()
@@ -1271,11 +1283,21 @@ class ControlPanel(QWidget):
                                "看不清字就换成不透明，会挡住后面的游戏画面。")
         self.bg_btn.clicked.connect(self._next_bg)
         self._show_bg_btn()
+        self.opacity_label = QLabel(f"透明 {self._opacity_pct}%")
+        self.opacity_label.setStyleSheet("color:#94a3b8;font-size:11px")
+        self.opacity_slider = QSlider(Qt.Horizontal)
+        self.opacity_slider.setRange(25, 100)
+        self.opacity_slider.setValue(self._opacity_pct)
+        self.opacity_slider.setFixedWidth(74)
+        self.opacity_slider.setToolTip("拖动调节悬浮窗卡片透明度（25%–100%）")
+        self.opacity_slider.valueChanged.connect(self._on_opacity_slider)
         bg_row = QHBoxLayout()
         bg_row.setSpacing(4)
         bg_row.addWidget(self.pin_panel_btn)
         bg_row.addWidget(self.pin_btn)
         bg_row.addStretch(1)
+        bg_row.addWidget(self.opacity_label)
+        bg_row.addWidget(self.opacity_slider)
         bg_row.addWidget(self.bg_btn)
         bl.addLayout(bg_row)
         bw_lay.addWidget(self.body)
@@ -1381,7 +1403,15 @@ class ControlPanel(QWidget):
         if icon:
             hb = int(bw.winId())
             w, h = round(bw.width() * k), round(bw.height() * k)
-            x = icon.left + icon.width - w if self.corner == "top-right" else icon.left
+            rect_ref = self._last_target_rect
+            align_right = (
+                (icon.left + icon.width // 2 >= rect_ref.left + rect_ref.width // 2)
+                if rect_ref is not None
+                else (self.corner == "top-right")
+            )
+            x = icon.left + icon.width - w if align_right else icon.left
+            if rect_ref is not None:
+                x = max(rect_ref.left, min(rect_ref.right - w, x))
             target = win.Rect(x, icon.top + icon.height + round(4 * k), w, h)
             if win.window_rect(hb) != target:
                 win.set_window_rect(hb, target)  # 还没显示时先摆好再显示，不会在别处闪一下
@@ -1393,7 +1423,13 @@ class ControlPanel(QWidget):
                     log.debug("浮窗详情：显示后位置 %s，应为 %s", _rect_text(win.window_rect(hb)), _rect_text(target))
                     win.set_window_rect(hb, target)
         else:
-            x = self.x() + self.width() - bw.width() if self.corner == "top-right" else self.x()
+            rect_ref = self._last_target_rect
+            align_right = (
+                (self.x() + self.width() // 2 >= _logical(rect_ref.left + rect_ref.width // 2))
+                if rect_ref is not None
+                else (self.corner == "top-right")
+            )
+            x = self.x() + self.width() - bw.width() if align_right else self.x()
             bw.move(x, self.y() + self.height() + 4)
             bw.show()
         self._publish()
@@ -1407,8 +1443,49 @@ class ControlPanel(QWidget):
         self._place_body()
 
     def _click_toggle(self):
+        if getattr(self, "_suppress_next_click", False):
+            self._suppress_next_click = False
+            return
         self.toggle()
         self.give_back_focus()
+
+    def _save_custom_pos(self) -> None:
+        """将当前浮球位置保存为相对游戏窗口的归一化坐标 [rx, ry]，供 place() 持久化复用。"""
+        rect = self._last_target_rect
+        if rect is None or self._last_in_client:
+            return
+        k = self.devicePixelRatioF() or 1.0
+        cur = win.window_rect(int(self.winId())) if win.IS_WINDOWS else None
+        if cur is not None:
+            px, py, pw, ph = cur.left, cur.top, cur.width, cur.height
+        else:
+            px, py = round(self.x() * k), round(self.y() * k)
+            pw, ph = round(self.width() * k), round(self.height() * k)
+        span_x = max(1, rect.width - pw)
+        span_y = max(1, rect.height - ph)
+        rx = round(max(0.0, min(1.0, (px - rect.left) / span_x)), 4)
+        ry = round(max(0.0, min(1.0, (py - rect.top) / span_y)), 4)
+        st = getattr(self.engine, "settings", None)
+        if st is not None:
+            st.overlay_custom_pos = [rx, ry]
+            if hasattr(st, "save"):
+                try:
+                    st.save()
+                except Exception:
+                    pass
+
+    def reset_custom_pos(self) -> None:
+        """清除自定义拖动位置，恢复到默认右上/左上角。"""
+        st = getattr(self.engine, "settings", None)
+        if st is not None:
+            st.overlay_custom_pos = []
+            if hasattr(st, "save"):
+                try:
+                    st.save()
+                except Exception:
+                    pass
+        if self._last_target_rect is not None:
+            self.place(self._last_target_rect, in_client=self._last_in_client)
 
     def give_back_focus(self):
         # 等这次点击处理完再还焦点，否则 Windows 会在点击结束时又把浮窗激活。
@@ -1423,6 +1500,43 @@ class ControlPanel(QWidget):
         QTimer.singleShot(0, back)
 
     def eventFilter(self, obj, ev):
+        if obj is self.btn:
+            et = ev.type()
+            if et == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                gp = ev.globalPosition().toPoint() if hasattr(ev, "globalPosition") else ev.globalPos()
+                self._drag_press_global = gp
+                self._drag_win_origin = self.pos()
+                self._dragging = False
+                self._suppress_next_click = False
+            elif et == QEvent.MouseMove and self._drag_press_global is not None and (ev.buttons() & Qt.LeftButton):
+                gp = ev.globalPosition().toPoint() if hasattr(ev, "globalPosition") else ev.globalPos()
+                delta = gp - self._drag_press_global
+                if not self._dragging and (abs(delta.x()) >= 5 or abs(delta.y()) >= 5):
+                    self._dragging = True
+                    self._suppress_next_click = True
+                if self._dragging and self._drag_win_origin is not None:
+                    nx = self._drag_win_origin.x() + delta.x()
+                    ny = self._drag_win_origin.y() + delta.y()
+                    rect = self._last_target_rect
+                    if rect is not None:
+                        lx0, ly0 = _logical(rect.left), _logical(rect.top)
+                        lx1 = _logical(rect.right) - self.width()
+                        ly1 = _logical(rect.bottom) - self.height()
+                        nx = max(lx0, min(lx1, nx))
+                        ny = max(ly0, min(ly1, ny))
+                    self.move(nx, ny)
+                    self._place_body()
+                    return True
+            elif et == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
+                was_dragging = self._dragging
+                self._drag_press_global = None
+                self._drag_win_origin = None
+                self._dragging = False
+                if was_dragging:
+                    self._save_custom_pos()
+                    self._publish()
+                    self.give_back_focus()
+                    return True
         if obj is self.body_win and ev.type() == QEvent.WindowDeactivate and self._typing_on:
             QTimer.singleShot(0, self._sync_no_activate)  # 等 Windows 换完前台再看是不是点到别处了
         if obj in (self.search, getattr(self, "enemy_search", None)) and ev.type() == QEvent.MouseButtonPress:
@@ -1509,6 +1623,24 @@ class ControlPanel(QWidget):
             if hasattr(self.engine, "snapshot"):
                 self.update_from(self.engine.snapshot())
             self.give_back_focus()
+        elif isinstance(href, str) and href.startswith("skip_item:"):
+            iid = href.split(":", 1)[1].strip()
+            if hasattr(self.engine, "skip_recommended_item"):
+                self.engine.skip_recommended_item(iid or None)
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
+            self.give_back_focus()
+        elif href == "reset_skip":
+            if hasattr(self.engine, "reset_skipped_items"):
+                self.engine.reset_skipped_items()
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
+            self.give_back_focus()
+        elif href == "reset_pos":
+            self.reset_custom_pos()
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
+            self.give_back_focus()
         elif href == "quit":
             from .mainwindow import quit_app
             quit_app(self.engine)
@@ -1577,10 +1709,41 @@ class ControlPanel(QWidget):
             self.mate_actions_row.addWidget(bl_btn)
         self.mate_actions_row.addStretch(1)
 
+    def _apply_body_style(self) -> None:
+        pct = max(25, min(100, int(getattr(self, "_opacity_pct", 85) or 85)))
+        card_a = int(round(255 * pct / 100.0))
+        border_a = max(35, min(140, int(round(card_a * 0.42))))
+        mate_border_a = max(45, min(160, int(round(card_a * 0.52))))
+        bg = self.PANEL_BG.get(self.bg_level, self.PANEL_BG["standard"])
+        self.body.setStyleSheet(self.STYLE_BODY % (bg, card_a, border_a, card_a, mate_border_a))
+
+    def set_opacity_pct(self, pct: int) -> None:
+        val = max(25, min(100, int(pct)))
+        self._opacity_pct = val
+        if hasattr(self, "opacity_label"):
+            self.opacity_label.setText(f"透明 {val}%")
+        if hasattr(self, "opacity_slider") and self.opacity_slider.value() != val:
+            self.opacity_slider.blockSignals(True)
+            self.opacity_slider.setValue(val)
+            self.opacity_slider.blockSignals(False)
+        self._apply_body_style()
+
+    def _on_opacity_slider(self, val: int) -> None:
+        self.set_opacity_pct(val)
+        st = getattr(self.engine, "settings", None)
+        if st is not None:
+            st.overlay_opacity = int(self._opacity_pct)
+            if hasattr(st, "save"):
+                try:
+                    st.save()
+                except Exception:
+                    pass
+        self.opacity_changed.emit(self._opacity_pct)
+
     def set_bg(self, level: str, shown: bool = True) -> None:
         """详情的背景（见 Overlay.apply_bg）。shown：详情里显示「背景」按钮。"""
         self.bg_level = level
-        self.body.setStyleSheet(self.STYLE_BODY % self.PANEL_BG.get(level, self.PANEL_BG["standard"]))
+        self._apply_body_style()
         self._show_bg_btn()
         self.bg_btn.setVisible(shown)
 
@@ -1678,11 +1841,6 @@ class ControlPanel(QWidget):
             lines.append(
                 f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}{adv_html}{src_html}".strip()
             )
-            sum_line = str(opening.get("summary_line") or "").strip()
-            if sum_line:
-                lines.append(
-                    f"<span style='color:#fcd34d'><b>双边分析（规则·非统计）</b>：{escape(sum_line)}</span>"
-                )
             if not opening.get("live_updated") and snap.get("phase") == "ingame":
                 lines.append("<span style='color:#94a3b8'>提示：按 Tab 可实时刷新双方装备与发育优势</span>")
         else:
@@ -1751,6 +1909,18 @@ class ControlPanel(QWidget):
             self.btn.setStyleSheet(self.BTN_STYLE % (d // 2))
 
     def _game_position(self, rect, width: int, scale: float) -> tuple[int, int]:
+        custom = getattr(getattr(self.engine, "settings", None), "overlay_custom_pos", None)
+        if isinstance(custom, (list, tuple)) and len(custom) == 2:
+            try:
+                rx = max(0.0, min(1.0, float(custom[0])))
+                ry = max(0.0, min(1.0, float(custom[1])))
+                x = rect.left + round(rx * max(0, rect.width - width))
+                y = rect.top + round(ry * max(0, rect.height - width))
+                x = max(rect.left, min(rect.right - width, x))
+                y = max(rect.top, min(rect.bottom - width, y))
+                return x, y
+            except (TypeError, ValueError):
+                pass
         x = rect.right - width - round(12 * scale) if self.corner == "top-right" else rect.left + round(12 * scale)
         return x, rect.top + round(90 * scale)
 
@@ -1791,7 +1961,11 @@ class ControlPanel(QWidget):
 
     def place(self, rect, in_client: bool = False) -> None:
         """rect：游戏或客户端窗口（物理像素）。在客户端（大厅、选英雄）且浮窗在右上角时，
-        图标放在头像右边「在线」那一行、铃铛左边，大小跟着客户端窗口走；进游戏后和以前一样贴在右上角。"""
+        图标放在头像右边「在线」那一行、铃铛左边，大小跟着客户端窗口走；进游戏后优先使用用户拖动后的自定义位置，否则贴在默认角落。"""
+        self._last_target_rect = rect
+        self._last_in_client = in_client
+        if getattr(self, "_dragging", False):
+            return
         self._sync_no_activate()
         badge = client_badge(rect) if in_client and rect is not None and self.corner == "top-right" else None
         k = self.devicePixelRatioF() or 1.0
@@ -1824,6 +1998,11 @@ class ControlPanel(QWidget):
             self._place_body()
             return
         if rect is not None:
+            if not in_client:
+                px, py = self._game_position(rect, round(self.width() * k), k)
+                self.move(_logical(px), _logical(py))
+                self._place_body()
+                return
             left, top, right = _logical(rect.left), _logical(rect.top), _logical(rect.right)
         else:
             g = QGuiApplication.primaryScreen().availableGeometry()
@@ -1970,7 +2149,8 @@ class ControlPanel(QWidget):
         cs = snap.get("champ_select")
         mates = (cs or {}).get("teammates") or snap.get("match_teammates") or []
         mate_names = [m["raw_name"] for m in mates if m.get("raw_name")]
-        if mate_names:
+        # 局内隐藏队友栏（无用信息），选人阶段与赛后大厅保留以便标记避坑
+        if mate_names and snap.get("phase") != "ingame":
             from .. import teammate_profile
             self._mate_names = mate_names
             entries: list[str] = []
@@ -2017,7 +2197,7 @@ class ControlPanel(QWidget):
         else:
             self._mate_names = []
             self._sync_mate_actions([], snap.get("phase"))
-            if self.mate_bar.isVisible():
+            if not self.mate_bar.isHidden():
                 self.mate_bar.hide()
         if cs and (cs.get("bench") or cs.get("cards")):
             parts.append(champ_select_summary(cs, show_win))
@@ -2031,6 +2211,7 @@ class ControlPanel(QWidget):
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
         if d:
             active_route = int(snap.get("build_route_index") or 0)
+            in_game = snap.get("phase") == "ingame"
             parts.extend(
                 buildview.lines(
                     d,
@@ -2040,6 +2221,7 @@ class ControlPanel(QWidget):
                     compact=True,
                     active_route=active_route,
                     clickable_routes=True,
+                    show_summoners=not in_game,
                 )
             )
             sk = buildview.skills_line(d, show_win)
@@ -2049,27 +2231,47 @@ class ControlPanel(QWidget):
             owned_live = list(inv_confirmed) if inv_confirmed else list((snap.get("shop") or {}).get("owned_items") or ())
             rec = self.engine.shop_recommendations(hid, owned_items=owned_live) if hasattr(self.engine, "shop_recommendations") else None
             if rec:
+                aug_syns = rec.get("augment_synergies") or []
+                if aug_syns:
+                    s0 = aug_syns[0]
+                    s_name = escape(str(s0.get("name") or s0.get("item_id") or ""))
+                    s_reason = escape(str(s0.get("rule_reason") or "已选海克斯高联动"))
+                    parts.append(f"<span style='color:#c084fc'><b>海克斯联动（规则·非统计）</b>：{s_reason} → <b>{s_name}</b></span>")
                 st_lbl = rec.get("stage_label") or ""
+                nxt_id = str(rec.get("next_recommended_id") or "")
                 nxt_comps = rec.get("next_components") or []
+                skipped_list = rec.get("skipped_items") or []
+                skip_links = ""
+                if nxt_id:
+                    skip_links += f"　<a href='skip_item:{escape(nxt_id)}' style='color:#fbbf24;text-decoration:none'>[跳过]</a>"
+                if skipped_list:
+                    skip_links += f" <a href='reset_skip' style='color:#94a3b8;text-decoration:none'>[恢复({len(skipped_list)})]</a>"
                 if nxt_comps:
                     c_txt = " + ".join(f"{escape(c.get('name') or '')}({c['price']}g)" if c.get("price") else escape(c.get("name") or "") for c in nxt_comps[:3])
                     target_name = escape(nxt_comps[0].get("builds_into_name") or "")
                     prefix = f"{escape(st_lbl)} · " if st_lbl else ""
-                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}合成件</b>：{c_txt} → {target_name}</span>")
+                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}合成件</b>：{c_txt} → {target_name}</span>{skip_links}")
+                elif nxt_id:
+                    nxt_row = next((x for x in (rec.get("items") or ()) if str(x.get("item_id")) == nxt_id), None)
+                    nxt_name = escape(str((nxt_row or {}).get("name") or nxt_id))
+                    prefix = f"{escape(st_lbl)} · " if st_lbl else ""
+                    parts.append(f"<span style='color:#38bdf8'><b>{prefix}下一件</b>：{nxt_name}</span>{skip_links}")
             rules = d.get("rule_adjustments") or []
             if rules and snap.get("settings", {}).get("enemy_rules", True):
                 r_names = "、".join(escape(r.get("name") or str(r.get("item_id") or "")) for r in rules[:3])
                 reason = escape(rules[0].get("rule_reason") or "按敌方阵容建议提前补抗性")
                 parts.append(f"<span style='color:#fbbf24'><b>阵容提示（规则·非统计）</b>：{reason} → <b>{r_names}</b></span>")
-            top = [a for a in d.get("augments", []) if a.get("delta") is not None and a.get("sample") != "low"]
-            top.sort(key=lambda a: -a["delta"])
-            if top:
-                parts.append("推荐海克斯：" + "、".join(f"{a['name']}({a['delta']:+.1f})" for a in top[:5]))
         if snap.get("vision", {}).get("blank"):
             parts.append("<span style='color:#ff7a6b'>游戏可能是全屏模式，无法识别。请在游戏内设置-窗口模式中选择无边框/窗口。</span>")
         parts.append(f"<span style='color:#8b93a7'>{data_status_html(snap.get('data', {}))}</span>")
-        parts.append("<a href='rescan' style='color:#62a8ff'>重新识别</a>　"
-                     "<a href='quit' style='color:#ff7a6b'>退出助手</a>")
+        reset_pos_link = (
+            "　<a href='reset_pos' style='color:#94a3b8'>复位位置</a>"
+            if getattr(getattr(self.engine, "settings", None), "overlay_custom_pos", None)
+            else ""
+        )
+        parts.append("<a href='rescan' style='color:#62a8ff'>重新识别</a>"
+                     + reset_pos_link
+                     + "　<a href='quit' style='color:#ff7a6b'>退出助手</a>")
         html = "<br>".join(parts)
         if self.info.text() != html:
             self.info.setText(html)

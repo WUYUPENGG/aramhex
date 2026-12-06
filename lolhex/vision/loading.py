@@ -134,6 +134,7 @@ def read_loading_screen(
     name_reader=None,
     *,
     my_hero_id: str | None = None,
+    known_ally_ids: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict:
     """读取加载界面上下两排 10 名英雄，自动识别我方/敌方所在排与己方英雄 ID。"""
     self_side, self_slot = detect_self_card(img)
@@ -148,6 +149,16 @@ def read_loading_screen(
             self_side = "top"
         elif in_bot and not in_top:
             self_side = "bottom"
+
+    if self_side is None and known_ally_ids:
+        known = {str(x) for x in known_ally_ids if x}
+        if known:
+            top_hit = sum(1 for s in top_slots if s.get("hero_id") in known)
+            bot_hit = sum(1 for s in bot_slots if s.get("hero_id") in known)
+            if bot_hit > top_hit and bot_hit >= 2:
+                self_side = "bottom"
+            elif top_hit > bot_hit and top_hit >= 2:
+                self_side = "top"
 
     if self_side == "bottom":
         allies, enemies = bot_slots, top_slots

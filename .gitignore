@@ -10,3 +10,4 @@ lolhex/_build.py
 lolhex/_official*
 .agents/
 skills-lock.json
+.deploy/

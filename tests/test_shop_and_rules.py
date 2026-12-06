@@ -114,6 +114,14 @@ def test_shop_recommendations_advances_next_item_when_owned(tmp_path):
     assert recs1["items"][1]["owned"] is False
 
 
+def test_shop_recommendations_treats_2530_as_2526(tmp_path):
+    eng = _real_engine(tmp_path)
+    recs = eng.shop_recommendations("43", owned_items=["2530"])
+    assert recs is not None
+    row = next(item for item in recs["items"] if item["item_id"] == "2526")
+    assert row["owned"] is True
+
+
 def test_enemy_rules_toggle_disables_rule_adjustments(tmp_path):
     eng = _real_engine(tmp_path)
     eng.set_hero("103")

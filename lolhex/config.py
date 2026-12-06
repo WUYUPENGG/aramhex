@@ -225,8 +225,9 @@ class Settings:
     overlay_pin_panel: bool = True    # 对局中默认固定展开右上角出装/双边阵容面板（不自动收起）
     teammate_api_url: str = ""      # 可选外部队友战绩摘要接口（默认空=关闭，仅存本机）
     teammate_api_token: str = ""    # 可选外部接口本机鉴权 Token（仅存本机，不进日志）
-    overlay_opacity: int = 85       # 浮窗不透明度（30–100）
+    overlay_opacity: int = 85       # 浮窗不透明度（25–100）
     overlay_scale: float = 1.0      # 浮窗缩放倍率（0.8–1.25）
+    overlay_custom_pos: list = field(default_factory=list)  # 局内拖动后的自定义相对位置 [rx, ry]（空=默认角落）
     # 玩家自己在设置里改过的项（1.1.1）：云控改默认值时不碰这些（见 cloudsettings.py）
     user_set: list = field(default_factory=list)
     extra: dict = field(default_factory=dict)

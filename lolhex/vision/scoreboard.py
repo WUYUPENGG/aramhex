@@ -40,6 +40,8 @@ class ScoreboardLayout:
     enemy_kda: tuple[tuple[float, float, float, float], ...]
     ally_items: tuple[tuple[tuple[float, float, float, float], ...], ...]
     enemy_items: tuple[tuple[tuple[float, float, float, float], ...], ...]
+    left_score_box: tuple[float, float, float, float] = _r(895.0, 250.0, 950.0, 285.0)
+    right_score_box: tuple[float, float, float, float] = _r(970.0, 250.0, 1025.0, 285.0)
 
 
 def default_layout() -> ScoreboardLayout:
@@ -136,6 +138,65 @@ def compute_threat_score(kills: int, deaths: int, assists: int, n_items: int = 0
     return score, fed
 
 
+def detect_scoreboard_ally_side(
+    img,
+    left_rows: list[dict],
+    right_rows: list[dict],
+    *,
+    my_hero_id: str | None = None,
+    known_ally_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    layout: ScoreboardLayout = DEFAULT_LAYOUT,
+) -> str:
+    """自动判定 Tab 记分板哪一列是我方（'left' 或 'right'）。
+
+    三重信号优先级：
+    1. 己方英雄 ID（my_hero_id）独占落在哪一列；
+    2. 选人/加载阶段已知我方阵容（known_ally_ids）与左右列重合度；
+    3. 记分板顶栏左右比分数字颜色（相对队伍色下，蓝色为我方、红色为敌方）。
+    """
+    left_ids = {str(r["hero_id"]) for r in left_rows if r.get("hero_id")}
+    right_ids = {str(r["hero_id"]) for r in right_rows if r.get("hero_id")}
+
+    if my_hero_id:
+        sm = str(my_hero_id)
+        in_left = sm in left_ids
+        in_right = sm in right_ids
+        if in_right and not in_left:
+            return "right"
+        if in_left and not in_right:
+            return "left"
+
+    if known_ally_ids:
+        known = {str(x) for x in known_ally_ids if x}
+        if known:
+            l_hit = len(left_ids & known)
+            r_hit = len(right_ids & known)
+            if r_hit > l_hit and r_hit >= 2:
+                return "right"
+            if l_hit > r_hit and l_hit >= 2:
+                return "left"
+
+    if img is not None and getattr(img, "size", 0) > 0:
+        lc = _crop(img, layout.left_score_box)
+        rc = _crop(img, layout.right_score_box)
+        if lc is not None and lc.size > 0 and rc is not None and rc.size > 0:
+            def _rb_counts(crop):
+                b = crop[:, :, 0].astype(np.int16)
+                r = crop[:, :, 2].astype(np.int16)
+                red_px = int(((r > 130) & ((r - b) > 55)).sum())
+                blue_px = int(((b > 130) & ((b - r) > 40)).sum())
+                return red_px, blue_px
+
+            l_red, l_blue = _rb_counts(lc)
+            r_red, r_blue = _rb_counts(rc)
+            if l_red >= 20 and r_blue >= 20 and l_red > l_blue * 2 and r_blue > r_red * 2:
+                return "right"
+            if l_blue >= 20 and r_red >= 20 and l_blue > l_red * 2 and r_red > r_blue * 2:
+                return "left"
+
+    return "left"
+
+
 def read_scoreboard(
     img,
     hero_bank,
@@ -145,6 +206,8 @@ def read_scoreboard(
     layout: ScoreboardLayout = DEFAULT_LAYOUT,
     skip_chrome_gate: bool = False,
     min_heroes: int = 3,
+    my_hero_id: str | None = None,
+    known_ally_ids: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> dict:
     """从游戏截图读取 Tab 记分板：双方 5 人头像、装备格与敌方 KDA。"""
     if img is None or getattr(img, "size", 0) == 0:
@@ -198,15 +261,29 @@ def read_scoreboard(
             })
         return rows
 
-    # 先扫敌方再扫我方：双方都读取 KDA 与实时装备，且保持已有测试按敌方顺序消费 kda_reader 的兼容契约
-    enemies = _scan_side(layout.enemy_portraits, layout.enemy_items, layout.enemy_kda, read_kda=True)
-    allies = _scan_side(layout.ally_portraits, layout.ally_items, layout.ally_kda, read_kda=True)
+    # 先扫右列再扫左列：双方都读取 KDA 与实时装备，保持已有测试按右列顺序消费 kda_reader 的兼容契约；
+    # 再根据己方英雄 / 已知队友 / 顶栏红蓝比分色自动判定左右敌我归属，杜绝红蓝方判反。
+    right_rows = _scan_side(layout.enemy_portraits, layout.enemy_items, layout.enemy_kda, read_kda=True)
+    left_rows = _scan_side(layout.ally_portraits, layout.ally_items, layout.ally_kda, read_kda=True)
+    ally_side = detect_scoreboard_ally_side(
+        img,
+        left_rows,
+        right_rows,
+        my_hero_id=my_hero_id,
+        known_ally_ids=known_ally_ids,
+        layout=layout,
+    )
+    if ally_side == "right":
+        allies, enemies = right_rows, left_rows
+    else:
+        allies, enemies = left_rows, right_rows
     recognized_heroes = sum(1 for r in (*allies, *enemies) if r["hero_id"])
-    recognized_kdas = sum(1 for r in enemies if r["kda"] is not None)
+    recognized_kdas = sum(1 for r in (*allies, *enemies) if r["kda"] is not None)
     if recognized_heroes < min_heroes and recognized_kdas < 3:
         return {"open": False, "allies": [], "enemies": []}
     return {
         "open": True,
+        "ally_side": ally_side,
         "allies": allies,
         "enemies": enemies,
         "enemy_ids": [r["hero_id"] for r in enemies if r["hero_id"]],
@@ -222,11 +299,13 @@ class ScoreboardTracker:
         self.identity_confirm_frames = max(1, int(identity_confirm_frames))
         self._allies: dict[int, dict] = {}
         self._enemies: dict[int, dict] = {}
+        self._ally_side: str | None = None
         self._frames = 0
 
     def reset(self) -> None:
         self._allies.clear()
         self._enemies.clear()
+        self._ally_side = None
         self._frames = 0
 
     def _init_row(self, row: dict) -> dict:
@@ -341,6 +420,12 @@ class ScoreboardTracker:
     def observe(self, raw: dict) -> dict | None:
         if not isinstance(raw, dict) or not raw.get("open"):
             return None
+        raw_side = raw.get("ally_side")
+        if raw_side in ("left", "right"):
+            if self._ally_side is not None and raw_side != self._ally_side:
+                # 敌我左右归属发生纠正：先互换历史桶再合并，避免旧敌方污染新我方
+                self._allies, self._enemies = self._enemies, self._allies
+            self._ally_side = raw_side
         self._frames += 1
         for r in raw.get("allies") or ():
             self._merge_row(self._allies, r)

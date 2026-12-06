@@ -58,6 +58,40 @@ DATA_TAG_FMT = "https://{host}/gh/" + DATA_REPO + "@data-v{seq}"
 SYNC_EVERY_S = 6 * 3600
 SCHEMA_VERSION = 1
 
+# 同源装备等价对：大乱斗/峡谷同图标 ID 变体 + 女神泪/头环进化成装（持有其一即视为等价拥有）
+EQUIV_ITEMS: tuple[tuple[str, str], ...] = (
+    ("126697", "6697"),  # 狂妄
+    ("123430", "3430"),  # 毁坏仪式
+    ("124011", "4011"),  # 花晓之剑
+    ("8010", "4010"),    # 放血者的诅咒
+    ("3004", "3042"),    # 魔宗 ↔ 魔切
+    ("3003", "3040"),    # 大天使之杖 ↔ 炽天使之拥
+    ("3119", "3121"),    # 凛冬之临 ↔ 末日寒冬
+    ("2526", "2530"),    # 耳语头环 ↔ 歌之权冠
+)
+
+
+def expand_owned_items(owned_items: list[str] | set[str] | tuple[str, ...] | None) -> set[str]:
+    """展开已持有装备 ID 集合，自动补全等价变体与女神泪/任务升级形态。"""
+    owned = {str(x) for x in (owned_items or ()) if x}
+    for a_id, b_id in EQUIV_ITEMS:
+        if a_id in owned or b_id in owned:
+            owned.add(a_id)
+            owned.add(b_id)
+    return owned
+
+
+def wilson_lower_bound(wins: int, games: int, z: float = 1.96) -> float:
+    """二项比例 Wilson 置信下界，用于避免小样本高胜率路线排在稳定高胜率路线之前。"""
+    if games <= 0 or wins < 0:
+        return 0.0
+    p = min(1.0, max(0.0, wins / games))
+    z2 = z * z
+    denom = 1.0 + z2 / games
+    center = p + z2 / (2.0 * games)
+    margin = z * ((p * (1.0 - p) + z2 / (4.0 * games)) / games) ** 0.5
+    return max(0.0, (center - margin) / denom)
+
 
 class DatasetError(ValueError):
     pass

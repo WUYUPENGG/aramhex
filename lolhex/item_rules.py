@@ -680,11 +680,18 @@ def recommend_counter_tips(
     return tips
 
 
+# 强绑定特定核心装备的任务/联动海克斯：拿到后无论英雄常规选取率如何，均优先将对应装备提权为首选
+DIRECT_AUGMENT_ITEMS: dict[str, tuple[str, str, str]] = {
+    "1152": ("3084", "心之钢", "钢化你心：强绑定核心装，优先出心之钢"),
+}
+
+
 def recommend_augment_synergy_items(
     shop_stats: dict | None,
     picked_augments: list[str] | set[str] | None,
     *,
     owned_items: set[str] | None = None,
+    skipped_items: set[str] | None = None,
     knowledge: dict | None = None,
     limit: int = 2,
 ) -> list[dict]:
@@ -694,20 +701,45 @@ def recommend_augment_synergy_items(
     kb = knowledge if isinstance(knowledge, dict) else load_item_knowledge()
     syn_cfg = kb.get("augment_synergies") if isinstance(kb, dict) else None
     if not isinstance(syn_cfg, dict):
-        return []
+        syn_cfg = {}
     picked = {str(a) for a in picked_augments if a}
-    owned = {str(x) for x in (owned_items or ())}
+    excluded = {str(x) for x in (owned_items or ())} | {str(x) for x in (skipped_items or ())}
+    all_by_id = {str(it["item_id"]): it for it in (shop_stats.get("items") or ()) if it.get("item_id")}
     by_id = {
         str(it["item_id"]): it
         for it in (shop_stats.get("items") or ())
         if not it.get("low_sample")
         and (it.get("pick") or 0) >= MIN_PICK
-        and str(it.get("item_id") or "") not in owned
+        and str(it.get("item_id") or "") not in excluded
         and str(it.get("item_id") or "") not in NON_SHOP_ITEMS
         and it.get("category") == "complete_equipment"
     }
     out: list[dict] = []
     seen: set[str] = set()
+    # 1) 强绑定装备海克斯（如 1152 钢化你心 -> 3084 心之钢）：不受英雄基础选取率限制，直接排在最前
+    for aug_id, (iid, fallback_name, reason) in DIRECT_AUGMENT_ITEMS.items():
+        if aug_id not in picked or iid in excluded or iid in seen:
+            continue
+        it = all_by_id.get(iid) or {}
+        seen.add(iid)
+        out.append({
+            "item_id": iid,
+            "name": it.get("name") or fallback_name,
+            "icon": it.get("icon"),
+            "source": "rule",
+            "disclaimer": RULE_DISCLAIMER,
+            "rule_id": f"augment_direct_{aug_id}",
+            "rule_reason": reason,
+            "priority_override": True,
+            "base_pick": it.get("pick"),
+            "base_win": it.get("win"),
+            "base_games": it.get("games"),
+            "low_sample": False,
+        })
+        if len(out) >= limit:
+            return out
+
+    # 2) 流派联动海克斯：从英雄自身常出成装池中匹配对应流派提权装备
     for syn_id, cfg in syn_cfg.items():
         if not isinstance(cfg, dict):
             continue
@@ -728,6 +760,7 @@ def recommend_augment_synergy_items(
                 "disclaimer": RULE_DISCLAIMER,
                 "rule_id": f"augment_synergy_{syn_id}",
                 "rule_reason": f"{cfg.get('label') or syn_id}：{cfg.get('note') or '与已选海克斯高联动'}",
+                "priority_override": True,
                 "base_pick": it.get("pick"),
                 "base_win": it.get("win"),
                 "base_games": it.get("games"),

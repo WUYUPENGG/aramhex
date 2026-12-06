@@ -51,12 +51,13 @@ def lines(
     muted: str = GRAY,
     active_route: int = 0,
     clickable_routes: bool = False,
+    show_summoners: bool = True,
 ) -> list[str]:
-    """出装相关的几行：召唤师技能（有数据时）、核心三件（最多 3 套）、鞋子、出门装。compact=浮窗（图标小一号、行更紧凑）。"""
+    """出装相关的几行：召唤师技能（有数据时且 show_summoners=True）、核心三件（最多 3 套）、鞋子、出门装。compact=浮窗（图标小一号、行更紧凑）。"""
     b = d.get("builds") or {}
     wr = (lambda x: f" <span style='color:{muted}'>{_pct(x)}</span>") if show_win else (lambda x: "")
     out = []
-    sums = d.get("summoners") or []  # panel.sort_summoners 已经筛好（出场 ≥3% 且 ≥1000 局、按胜率、最多三组）
+    sums = (d.get("summoners") or []) if show_summoners else []  # panel.sort_summoners 已经筛好（出场 ≥3% 且 ≥1000 局、按胜率、最多三组）
     if sums and d.get("summoner_source"):
         out.append("<span style='color:" + muted + "'>召唤师技能：" + escape(d["summoner_source"])
                    + " · " + escape(str(d.get("summoner_source_date") or "日期未知")) + "</span>")

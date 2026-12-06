@@ -925,7 +925,7 @@ def test_bilateral_live_scoreboard_kda_and_overlay_display(tmp_path):
     assert opening.get("ally_advantage") and opening["ally_advantage"][0]["hero_id"] == "103"
     assert opening.get("enemy_advantage") and opening["enemy_advantage"][0]["hero_id"] == "36"
 
-    # ControlPanel 直接渲染我方 + 敌方 + Tab实时 + 双边分析
+    # ControlPanel 直接渲染精简后的我方 + 敌方 + Tab实时（test.20 起移除冗长「双边分析」文字行）
     eng._set(phase="ingame")
     panel = ControlPanel(eng)
     try:
@@ -934,7 +934,7 @@ def test_bilateral_live_scoreboard_kda_and_overlay_display(tmp_path):
         bar_txt = panel.enemy_summary_label.text()
         assert "我方(5)" in bar_txt and "敌方(5)" in bar_txt
         assert "Tab实时" in bar_txt
-        assert "双边分析（规则·非统计）" in bar_txt
+        assert "双边分析（规则·非统计）" not in bar_txt
         assert "★优势:阿狸(10/1/8)" in bar_txt
     finally:
         panel.close()
