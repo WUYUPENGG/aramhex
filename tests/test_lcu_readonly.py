@@ -216,3 +216,20 @@ def test_lcu_readonly_end_to_end_self_teammates_blacklist_and_dodge_banner(tmp_p
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_parse_ux_cmdline_extracts_port_and_token_safely():
+    cmd = (
+        '"E:\\WeGameApps\\英雄联盟\\LeagueClient\\LeagueClientUx.exe" '
+        '"--remoting-auth-token=CnSecret_Abc-123" "--app-port=58123" "--rso_platform_id=HN1"'
+    )
+    info = lcu_readonly.parse_ux_cmdline(cmd, pid=24680)
+    assert info is not None
+    assert info.process_name == "LeagueClientUx"
+    assert info.pid == 24680
+    assert info.port == 58123
+    assert info.password == "CnSecret_Abc-123"
+    assert info.path is None
+    assert "CnSecret_Abc-123" not in repr(info)
+    assert lcu_readonly.parse_ux_cmdline("--app-port=58123") is None
+    assert lcu_readonly.parse_ux_cmdline("--app-port=99999 --remoting-auth-token=abc") is None

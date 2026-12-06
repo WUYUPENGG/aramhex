@@ -99,8 +99,8 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 ## 4. 不能做的事
 
 16. **游戏客户端接触红线（严格只读白名单）**：
-    - **唯一允许**：可选、可一键关闭的**本机 LCU 纯只读 `GET` 战绩查询**（`lolhex/lcu_readonly.py`，仅读 `lockfile`，代码级硬编码只允许 `GET` 与 4 条只读路径：`current-summoner`、`champ-select/v1/session`、`summoners/puuid/*`、`match-history/.../matches`，仅用于查自己与本区队友胜率及避坑预警）。
-    - **继续严禁**：任何 LCU 写操作（抢板凳英雄、自动接受、点赞、发消息、改状态）、借用客户端 Token 直连 SGP 网关、2999 Live Client 端口、`OpenProcess`/读进程内存、注入、模拟按键。其余画面识别一律走截屏 + 显示。
+    - **唯一允许**：可选、可一键关闭的**本机 LCU 纯只读 `GET` 战绩查询**（`lolhex/lcu_readonly.py`，优先读 `lockfile`，国服 `lockfile` 为 0 字节时回退 Windows 标准只读 `Win32_Process` 查询 `LeagueClientUx.exe` 启动参数，代码级硬编码只允许 `GET` 与 4 条只读路径：`current-summoner`、`champ-select/v1/session`、`summoners/puuid/*`、`match-history/.../matches`，仅用于查自己与本区队友胜率及避坑预警）。
+    - **继续严禁**：任何 LCU 写操作（抢板凳英雄、自动接受、点赞、发消息、改状态）、借用客户端 Token 直连 SGP 网关、2999 Live Client 端口、读游戏进程内存、注入、模拟按键。其余画面识别一律走截屏 + 显示。
 17. **不把凭据写进仓库**：GitLab 的推送凭据放 macOS 钥匙串，GitHub 的放 GitHub Secrets；
     密码/token 不进代码、不进 `git config` 明文、不进 CI 日志。
 18. **不加广告、不做商用功能**：许可证要求非商用，数据源是 CC BY-NC 4.0，

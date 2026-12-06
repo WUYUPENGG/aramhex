@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -300,8 +302,102 @@ def _read_lockfile_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="ignore")
 
 
+_UX_PORT_RE = re.compile(r"--app-port=(\d+)")
+_UX_TOKEN_RE = re.compile(r"--remoting-auth-token=([A-Za-z0-9._-]+)")
+_EMPTY_LOCKFILE_LOGGED: set[str] = set()
+
+
+def parse_ux_cmdline(cmdline: str, *, pid: int = 0) -> LockfileInfo | None:
+    """从 LeagueClientUx.exe 命令行参数提取 --app-port 与 --remoting-auth-token（绝不记录密码）。"""
+    text = cmdline or ""
+    m_port = _UX_PORT_RE.search(text)
+    m_tok = _UX_TOKEN_RE.search(text)
+    if not m_port or not m_tok:
+        return None
+    try:
+        port = int(m_port.group(1))
+    except ValueError:
+        return None
+    token = m_tok.group(1).strip()
+    if not token or not (1 <= port <= 65535):
+        return None
+    return LockfileInfo(
+        process_name="LeagueClientUx",
+        pid=max(1, int(pid or 0)),
+        port=port,
+        password=token,
+        protocol="https",
+        path=None,
+    )
+
+
+def _discover_from_ux_cmdline() -> LockfileInfo | None:
+    """国服兜底（用户已授权）：通过 Windows 标准只读 Win32_Process 查询 LeagueClientUx.exe 启动参数。"""
+    if sys.platform != "win32":
+        return None
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    # 1) 优先 PowerShell Get-CimInstance（Win11 标准内置，不依赖已弃用的 wmic）
+    ps_cmd = (
+        "Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" "
+        "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            timeout=3.5,
+            creationflags=create_no_window,
+        )
+        raw = (res.stdout or "").strip()
+        if res.returncode == 0 and raw:
+            parsed = json.loads(raw)
+            rows = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                info = parse_ux_cmdline(str(row.get("CommandLine") or ""), pid=int(row.get("ProcessId") or 0))
+                if info is not None:
+                    return info
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+
+    # 2) 兼容老系统回退 wmic
+    try:
+        res = subprocess.run(
+            ["wmic", "process", "where", "name='LeagueClientUx.exe'", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+            capture_output=True,
+            text=True,
+            timeout=3.5,
+            creationflags=create_no_window,
+        )
+        if res.returncode == 0 and res.stdout:
+            cur_cmd, cur_pid = "", 0
+            for ln in res.stdout.splitlines():
+                line = ln.strip()
+                if line.startswith("CommandLine="):
+                    cur_cmd = line[len("CommandLine="):]
+                elif line.startswith("ProcessId="):
+                    try:
+                        cur_pid = int(line[len("ProcessId="):].strip())
+                    except ValueError:
+                        cur_pid = 0
+                elif not line and cur_cmd:
+                    info = parse_ux_cmdline(cur_cmd, pid=cur_pid)
+                    if info is not None:
+                        return info
+                    cur_cmd, cur_pid = "", 0
+            if cur_cmd:
+                info = parse_ux_cmdline(cur_cmd, pid=cur_pid)
+                if info is not None:
+                    return info
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def discover_lockfile(client_dir: str = "") -> LockfileInfo | None:
-    """只读磁盘查找最新且合法的本机 LCU lockfile。"""
+    """只读查找本机 LCU 凭据：优先磁盘 lockfile，国服 0 字节空 lockfile 时回退只读 LeagueClientUx 启动参数。"""
     hits: list[tuple[float, LockfileInfo]] = []
     for p in candidate_lockfile_paths(client_dir):
         try:
@@ -312,14 +408,17 @@ def discover_lockfile(client_dir: str = "") -> LockfileInfo | None:
             if info is not None:
                 hits.append((p.stat().st_mtime, info))
             else:
-                log.debug("lockfile 格式未识别：%s（长度 %d）", p, len(text or ""))
+                k = str(p).lower()
+                if k not in _EMPTY_LOCKFILE_LOGGED:
+                    _EMPTY_LOCKFILE_LOGGED.add(k)
+                    log.debug("lockfile 未包含有效凭据：%s（长度 %d）", p, len(text or ""))
         except OSError as exc:
             log.debug("读取 lockfile 失败：%s (%s)", p, type(exc).__name__)
             continue
-    if not hits:
-        return None
-    hits.sort(key=lambda x: -x[0])
-    return hits[0][1]
+    if hits:
+        hits.sort(key=lambda x: -x[0])
+        return hits[0][1]
+    return _discover_from_ux_cmdline()
 
 
 def _extract_games_list(payload: Any) -> list[dict]:
@@ -498,7 +597,15 @@ class ReadOnlyLCUClient:
             if not force and self._info is not None:
                 if self._info.path is None or self._info.path.is_file():
                     return self._info
+            now = time.monotonic()
+            last_fail = getattr(self, "_last_discover_fail_at", 0.0)
+            if not force and self._info is None and now - last_fail < 8.0:
+                return None
             self._info = discover_lockfile(self.client_dir)
+            if self._info is None:
+                self._last_discover_fail_at = now
+            else:
+                self._last_discover_fail_at = 0.0
             return self._info
 
     def get_json(self, path: str, *, params: dict[str, Any] | None = None) -> tuple[int, Any]:

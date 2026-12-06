@@ -648,11 +648,11 @@ class Engine:
         heroes_map = getattr(getattr(self, "store", None), "heroes", None) or {}
         lcu = self._lcu()
         lf = lcu._ensure_lockfile()
-        if lf is not None and lf.path is not None:
-            lf_dir = str(lf.path.parent)
-            if getattr(self, "_last_lcu_dir_log", None) != lf_dir:
-                self._last_lcu_dir_log = lf_dir
-                log.info("选人只读 LCU 已定位 lockfile 目录：%s", lf_dir)
+        if lf is not None:
+            lf_src = str(lf.path.parent) if lf.path is not None else f"LeagueClientUx(port={lf.port})"
+            if getattr(self, "_last_lcu_dir_log", None) != lf_src:
+                self._last_lcu_dir_log = lf_src
+                log.info("选人只读 LCU 已连接：%s", lf_src)
         lcu_mates = lcu.fetch_champ_select_teammates(heroes_map=heroes_map)
         if not lcu_mates:
             has_lf = lf is not None or lcu._ensure_lockfile() is not None
