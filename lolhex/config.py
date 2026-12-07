@@ -228,6 +228,8 @@ class Settings:
     teammate_api_token: str = ""    # 可选外部接口本机鉴权 Token（仅存本机，不进日志）
     overlay_opacity: int = 85       # 浮窗不透明度（25–100）
     overlay_scale: float = 1.0      # 浮窗缩放倍率（0.8–1.25）
+    minimap_width_ratio: float = 0.0  # 右下角小地图宽度/窗口高度比例（0=默认 100% 即 0.255，首次入局自动检测并持久化）
+    low_power_mode: bool = False    # 低配省电模式：放慢后台扫描频率并跳过启动 OCR 预热，保护老电脑帧数
     overlay_custom_pos: list = field(default_factory=list)  # 局内拖动后的自定义相对位置 [rx, ry]（空=默认角落）
     # 玩家自己在设置里改过的项（1.1.1）：云控改默认值时不碰这些（见 cloudsettings.py）
     user_set: list = field(default_factory=list)
@@ -343,6 +345,13 @@ class Settings:
         if type(s.overlay_scale) not in (int, float) or isinstance(s.overlay_scale, bool):
             s.overlay_scale = 1.0
         s.overlay_scale = round(max(0.8, min(1.25, float(s.overlay_scale))), 2)
+        if type(s.minimap_width_ratio) not in (int, float) or isinstance(s.minimap_width_ratio, bool):
+            s.minimap_width_ratio = 0.0
+        else:
+            r_val = float(s.minimap_width_ratio)
+            s.minimap_width_ratio = round(r_val, 4) if 0.18 <= r_val <= 0.45 else 0.0
+        if not isinstance(s.low_power_mode, bool):
+            s.low_power_mode = False
         if not isinstance(s.overlay_hotkey, str):
             s.overlay_hotkey = DEFAULT_OVERLAY_HOTKEY
         # 1.1.1：设置页去掉「显示胜率数字」（用这个软件就是要看胜率），以前关掉的也打开
@@ -374,7 +383,8 @@ class Settings:
 
     @property
     def speed_factor(self) -> float:
-        return SPEEDS.get(self.speed, SPEEDS["standard"])[1]
+        base = SPEEDS.get(self.speed, SPEEDS["standard"])[1]
+        return base * 2.0 if getattr(self, "low_power_mode", False) else base
 
     def save(self, path: Path | None = None) -> bool:
         """写设置文件；写不进去（只读、权限、磁盘满）只记日志，返回 False，程序照常用。"""

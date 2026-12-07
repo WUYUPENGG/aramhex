@@ -894,6 +894,29 @@ def _match_inventory_at_scale(
     return owned
 
 
+def _inventory_slots_look_empty(
+    img,
+    inventory_boxes: tuple[tuple[float, float, float, float], ...],
+    hud_scale: float,
+    *,
+    frame_size: tuple[int, int] | None = None,
+    crop_origin: tuple[int, int] = (0, 0),
+) -> bool:
+    """快速检查默认 HUD 缩放下的 6 个装备槽是否全是均匀暗底空槽（<0.1ms），避免开局空背包时每帧暴力扫 5 档缩放。"""
+    if not inventory_boxes:
+        return False
+    checked = 0
+    for rel in inventory_boxes:
+        c = _crop_inventory_box(img, rel, hud_scale, frame_size=frame_size, crop_origin=crop_origin)
+        if c is None or getattr(c, "size", 0) == 0:
+            continue
+        checked += 1
+        # 空装备槽为极暗、低纹理的底格；只要有任一格纹理标准差 >= 14 或均值亮度 >= 52，就可能放着装备（或缩放偏了）
+        if float(c.std()) >= 14.0 or float(c.mean()) >= 52.0:
+            return False
+    return checked >= 3
+
+
 def read_inventory(
     img,
     bank: ItemIconBank,
@@ -904,6 +927,7 @@ def read_inventory(
     hud_scale: float | None = None,
     frame_size: tuple[int, int] | None = None,
     crop_origin: tuple[int, int] = (0, 0),
+    skip_scale_search: bool = False,
 ) -> dict:
     """独立识别屏幕底部 6 格已购装备栏（支持全帧或底部局部条带截图，与商店是否打开无关）。"""
     t0 = time.perf_counter()
@@ -935,11 +959,20 @@ def read_inventory(
             crop_origin=crop_origin,
         )
         # 多档 HUD 缩放自校准：若默认 1.0 未扫到已购装备且本局尚未锁定缩放档位，单批补探其余档位
+        # 若 2999 实时接口已明确当前 0 件装备，或默认槽位全为均匀暗底空槽，则直接跳过 30 次冗余匹配以加速前期开店
         if (
             not owned
+            and not skip_scale_search
             and hud_scale is None
             and layout.inventory_boxes
             and (view_cache is None or not view_cache.hud_scale_locked)
+            and not _inventory_slots_look_empty(
+                img,
+                layout.inventory_boxes,
+                active_hud_scale,
+                frame_size=frame_size,
+                crop_origin=crop_origin,
+            )
         ):
             for cand in HUD_SCALE_CANDIDATES:
                 if abs(cand - active_hud_scale) < 0.02:
@@ -1126,6 +1159,7 @@ def read_shop(
     view_cache: ShopViewCache | None = None,
     min_slots_without_anchor: int = 4,
     hud_scale: float | None = None,
+    skip_scale_search: bool = False,
 ) -> dict:
     """截取游戏客户区 → {"open": bool, "quality": str, "slots": [...], "owned_items": [...], "timing_ms": {...}}。
 
@@ -1254,6 +1288,7 @@ def read_shop(
         memo=memo,
         view_cache=view_cache,
         hud_scale=hud_scale,
+        skip_scale_search=skip_scale_search,
     )
     shop_inv = read_shop_inventory(img, bank, layout=eff_layout, memo=memo)
     inv = _fuse_open_shop_inventory(hud_inv, shop_inv)

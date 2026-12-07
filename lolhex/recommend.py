@@ -414,7 +414,7 @@ def apply_reroll_state(ev: dict | None, rerolled_columns: list[bool] | tuple[boo
             other_targets = [x for x in rerollable_weak if x["index"] != r["index"]]
             if other_targets:
                 alt_name = str(other_targets[0].get("name") or f"第{other_targets[0]['index'] + 1}张")
-                r["reroll_alt_hint"] = f"可改重随「{alt_name}」"
+                r["reroll_alt_hint"] = f"改刷「{alt_name[:5]}」"
                 alt_reason = f"建议改重随未刷新的「{alt_name}」"
                 if alt_reason not in reasons:
                     reasons.append(alt_reason)

@@ -1350,7 +1350,7 @@ class ControlPanel(QWidget):
         self.opacity_slider = QSlider(Qt.Horizontal)
         self.opacity_slider.setRange(25, 100)
         self.opacity_slider.setValue(self._opacity_pct)
-        self.opacity_slider.setFixedWidth(74)
+        self.opacity_slider.setFixedWidth(58)
         self.opacity_slider.setToolTip("拖动调节悬浮窗卡片透明度（25%–100%）")
         self.opacity_slider.valueChanged.connect(self._on_opacity_slider)
         bg_row = QHBoxLayout()
@@ -1792,20 +1792,34 @@ class ControlPanel(QWidget):
         btn_px = max(11, font_px - 1)
         self.body.setStyleSheet(self.STYLE_BODY % (bg, card_a, border_a, card_a, mate_border_a, font_px, font_px, btn_px))
 
-    def _sync_resolution_scale(self, rect) -> None:
-        """按目标窗口物理分辨率自动适配浮窗字号与宽度（1080p 保持 12px/360px，2K 14px/400px，4K 15px/440px）。"""
-        user_scale = float(getattr(getattr(self.engine, "settings", None), "overlay_scale", 1.0) or 1.0)
-        user_scale = max(0.8, min(1.3, user_scale))
+    def _sync_resolution_scale(self, rect, *, in_client: bool = False) -> None:
+        """对局中按右下角小地图物理宽度对齐浮窗宽度（默认 100% 即 h×25.5%，首次入局检测到缩放后持久化沿用）；
+        选人客户端无小地图，保持 360px 经典宽度以完整展示队友名片。"""
+        from ..vision.minimap import DEFAULT_MINIMAP_RATIO, MAX_MINIMAP_RATIO, MIN_MINIMAP_RATIO
+
+        st = getattr(self.engine, "settings", None)
+        user_scale = float(getattr(st, "overlay_scale", 1.0) or 1.0)
+        user_scale = max(0.8, min(1.25, user_scale))
         h = int(getattr(rect, "height", 0) or 0)
-        if h > 1650:
-            base_font, base_w, base_icon = 15, 440, 26
-        elif h > 1200:
-            base_font, base_w, base_icon = 14, 400, 24
+        if h <= 0:
+            h = 1080
+        dpr = max(1.0, float(self.body_win.devicePixelRatioF())) if win.IS_WINDOWS else 1.0
+        if in_client:
+            width_px = max(360, min(460, round(360 * user_scale)))
+            base_font, base_icon = 12, 22
         else:
-            base_font, base_w, base_icon = 12, 360, 22
+            saved_ratio = float(getattr(st, "minimap_width_ratio", 0.0) or 0.0)
+            eff_ratio = saved_ratio if (MIN_MINIMAP_RATIO <= saved_ratio <= MAX_MINIMAP_RATIO) else DEFAULT_MINIMAP_RATIO
+            # 物理宽度 = h * eff_ratio，换算成 Qt 逻辑宽度时除以真实 DPI 缩放倍率，避免 4K 150%/200% 双重放大
+            width_px = max(256, min(520, round((h * eff_ratio / dpr) * user_scale)))
+            if h > 1650 and dpr < 1.25:
+                base_font, base_icon = 14, 24
+            elif h > 1200 and dpr < 1.25:
+                base_font, base_icon = 13, 22
+            else:
+                base_font, base_icon = 12, 20
         font_px = max(11, min(18, round(base_font * user_scale)))
-        width_px = max(320, min(520, round(base_w * user_scale)))
-        icon_px = max(20, min(30, round(base_icon * user_scale)))
+        icon_px = max(18, min(28, round(base_icon * user_scale)))
         if (
             font_px != getattr(self, "_ui_font_px", 12)
             or width_px != getattr(self, "_ui_width_px", 360)
@@ -2066,7 +2080,7 @@ class ControlPanel(QWidget):
         图标放在头像右边「在线」那一行、铃铛左边，大小跟着客户端窗口走；进游戏后优先使用用户拖动后的自定义位置，否则贴在默认角落。"""
         self._last_target_rect = rect
         self._last_in_client = in_client
-        self._sync_resolution_scale(rect)
+        self._sync_resolution_scale(rect, in_client=in_client)
         if getattr(self, "_dragging", False):
             return
         self._sync_no_activate()
@@ -2384,7 +2398,7 @@ class ControlPanel(QWidget):
                     )
                 else:
                     if nxt_id:
-                        short_n = nxt_name[:6] if nxt_name else "当前件"
+                        short_n = nxt_name[:4] if nxt_name else "本件"
                         self.btn_skip_item.setText(f"⏭ 跳过:{short_n}")
                         self.btn_skip_item.setToolTip(f"不想出「{nxt_name or nxt_id}」？点击立刻跳过并清除其在商店里的框选")
                         self.btn_skip_item.show()

@@ -149,7 +149,7 @@ def test_reroll_state_stops_recommending_reroll_on_spent_slot_and_points_to_othe
     ev1 = recommend.evaluate(st, "17", ["D", "A", "C"], rerolled_columns=[True, False, False])
     assert ev1["slots"][0]["rerolled"] is True
     assert ev1["slots"][0]["verdict"] == "rerolled_low"  # 不再标 reroll（可考虑刷新）
-    assert ev1["slots"][0]["reroll_alt_hint"] == "可改重随「低胜卡C」"
+    assert ev1["slots"][0]["reroll_alt_hint"] == "改刷「低胜卡C」"
     assert ev1["slots"][2]["verdict"] == "reroll"  # 未重随的 C 仍可刷新
     assert "建议重随未刷新的" in ev1["advice"]
     assert "低胜卡C" in ev1["advice"]
@@ -174,7 +174,7 @@ def test_reroll_state_stops_recommending_reroll_on_spent_slot_and_points_to_othe
     snap = eng.snapshot()
     assert snap["offer"]["rerolled_columns"] == (True, False, False)
     assert snap["evaluation"]["slots"][0]["verdict"] == "rerolled_low"
-    assert snap["evaluation"]["slots"][0]["reroll_alt_hint"] == "可改重随「低胜卡C」"
+    assert snap["evaluation"]["slots"][0]["reroll_alt_hint"] == "改刷「低胜卡C」"
 
     # BadgeLayer 对已重随低胜率卡显示「偏弱 · 已重随」及「可改重随「低胜卡C」」
     PySide6 = pytest.importorskip("PySide6.QtWidgets")
@@ -186,7 +186,7 @@ def test_reroll_state_stops_recommending_reroll_on_spent_slot_and_points_to_othe
         layout = layer._badge_layout(snap)
         by_idx = {r["index"]: (lbl, lines) for r, lbl, _col, lines, *_ in layout}
         assert by_idx[0][0] == "偏弱 · 已重随"
-        assert "可改重随「低胜卡C」" in by_idx[0][1]
+        assert "改刷「低胜卡C」" in by_idx[0][1]
         assert by_idx[2][0] == "可考虑刷新"
     finally:
         layer.close()

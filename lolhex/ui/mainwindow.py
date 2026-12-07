@@ -509,6 +509,9 @@ class MainWindow(QMainWindow):
         self.set_live_client = QCheckBox("本机 2999 只读实时属性（暴击溢出提醒/属性建议）")
         self.set_live_client.setChecked(getattr(s, "live_client_readonly", True))
         self.set_live_client.setToolTip("默认开启：对局中只读访问拳头官方本机接口 127.0.0.1:2999（activeplayer/playerlist），用于暴击溢出提醒、750g 属性锻造优先级建议与已购装备精准同步")
+        self.set_low_power = QCheckBox("低配省电模式（降低后台扫描频率，保护老电脑帧数）")
+        self.set_low_power.setChecked(getattr(s, "low_power_mode", False))
+        self.set_low_power.setToolTip("老旧 4 核 CPU 或核显轻薄本建议开启：放慢局内空转扫描频率并延迟加载 OCR 模型，更省 CPU；商店按 P 关店仍保持毫秒级防残影")
         self.set_lcu_dir = QLineEdit(getattr(s, "lcu_client_dir", ""))
         self.set_lcu_dir.setPlaceholderText("LOL 客户端目录（留空自动查找 lockfile，如 D:\\WeGameApps\\英雄联盟\\LeagueClient）")
         self.set_lcu_dir.editingFinished.connect(self._settings_edited)
@@ -556,18 +559,19 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_lcu_readonly, 9, 1)
         g.addWidget(self.lcu_dir_box, 10, 1, 1, 2)
         g.addWidget(self.set_live_client, 11, 1, 1, 2)
-        g.addWidget(self.set_pin_panel, 12, 1)
-        g.addWidget(self.set_pin_overlay, 13, 1)
-        g.addWidget(self.set_auto, 14, 1)
-        g.addWidget(self.set_data, 15, 1)
-        g.addWidget(self.set_usage, 16, 1)
+        g.addWidget(self.set_low_power, 12, 1, 1, 2)
+        g.addWidget(self.set_pin_panel, 13, 1)
+        g.addWidget(self.set_pin_overlay, 14, 1)
+        g.addWidget(self.set_auto, 15, 1)
+        g.addWidget(self.set_data, 16, 1)
+        g.addWidget(self.set_usage, 17, 1)
         g.addWidget(self.badge_preview, 5, 2, 5, 1, Qt.AlignTop | Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
         for combo in (self.set_lang, self.set_corner, self.set_badge):
             combo.currentIndexChanged.connect(self._settings_edited)
         self.set_theme.currentIndexChanged.connect(self._theme_edited)
-        for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_lcu_readonly, self.set_live_client, self.set_pin_panel, self.set_pin_overlay, self.set_data, self.set_usage):
+        for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_lcu_readonly, self.set_live_client, self.set_low_power, self.set_pin_panel, self.set_pin_overlay, self.set_data, self.set_usage):
             box.toggled.connect(self._settings_edited)
         self.set_auto.toggled.connect(self._autostart_edited)
         self.set_hotkey.keySequenceChanged.connect(self._hotkey_edited)
@@ -962,6 +966,8 @@ class MainWindow(QMainWindow):
             pairs.append((self.set_lcu_readonly, lambda w: w.setChecked(getattr(s, "lcu_readonly_history", True))))
         if hasattr(self, "set_live_client"):
             pairs.append((self.set_live_client, lambda w: w.setChecked(getattr(s, "live_client_readonly", True))))
+        if hasattr(self, "set_low_power"):
+            pairs.append((self.set_low_power, lambda w: w.setChecked(getattr(s, "low_power_mode", False))))
         if hasattr(self, "set_lcu_dir"):
             pairs.append((self.set_lcu_dir, lambda w: w.setText(getattr(s, "lcu_client_dir", ""))))
         for w, fn in pairs:
@@ -1136,6 +1142,8 @@ class MainWindow(QMainWindow):
             s.set_by_user("lcu_readonly_history", self.set_lcu_readonly.isChecked())
         if hasattr(self, "set_live_client"):
             s.set_by_user("live_client_readonly", self.set_live_client.isChecked())
+        if hasattr(self, "set_low_power"):
+            s.set_by_user("low_power_mode", self.set_low_power.isChecked())
         if hasattr(self, "set_lcu_dir"):
             s.set_by_user("lcu_client_dir", self.set_lcu_dir.text().strip())
         if hasattr(self, "set_pin_panel"):

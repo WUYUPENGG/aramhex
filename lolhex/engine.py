@@ -197,7 +197,9 @@ class Engine:
     def start(self) -> None:
         for name, fn in (("data", self._data_loop), ("observer", self._observer_loop),
                          ("vision", self._vision_loop), ("shop", self._shop_loop),
-                         ("item_bank", self._prewarm_item_bank)):
+                         ("shop_watchdog", self._shop_close_watchdog),
+                         ("item_bank", self._prewarm_item_bank),
+                         ("ocr_warmup", self._prewarm_ocr)):
             threading.Thread(target=fn, name=name, daemon=True).start()
 
     def _prewarm_item_bank(self) -> None:
@@ -210,6 +212,24 @@ class Engine:
             self._ensure_item_bank()
         except Exception:
             log.debug("装备图标库预热跳过", exc_info=True)
+
+    def _prewarm_ocr(self) -> None:
+        """后台低优先级预热本地 ONNX OCR 会话，消灭进局首次选海克斯 1.5–4 秒冷启动（低配省电模式下跳过）。"""
+        if self._stop.wait(1.0):
+            return
+        if getattr(self.settings, "low_power_mode", False):
+            return
+        try:
+            win.set_vision_thread("lowest", True, False)
+        except Exception:
+            pass
+        try:
+            import numpy as np
+            from .vision.ocr import OCR
+            OCR.get().recognize(np.zeros((32, 64, 3), np.uint8))
+            log.debug("OCR 后台预热完成")
+        except Exception:
+            log.debug("OCR 后台预热跳过", exc_info=True)
 
     def stop(self) -> None:
         self._stop.set()
@@ -1089,6 +1109,8 @@ class Engine:
         from .vision import shop as shop_mod
         if getattr(self, "_shop_view_cache", None) is None:
             self._shop_view_cache = shop_mod.ShopViewCache()
+        live_stats = self.state.get("live_stats")
+        skip_scale_search = bool(isinstance(live_stats, dict) and not (live_stats.get("owned_items") or ()))
         raw = shop_mod.read_shop(
             img,
             bank,
@@ -1096,6 +1118,7 @@ class Engine:
             layout=layout or shop_mod.DEFAULT_LAYOUT,
             anchor_reader=anchor_reader,
             view_cache=self._shop_view_cache,
+            skip_scale_search=skip_scale_search,
         )
         if not raw.get("open"):
             if getattr(self, "_shop_view_cache", None) is not None:
@@ -1272,7 +1295,12 @@ class Engine:
             and not manual_full
             and not (getattr(self, "_loading_tracker", None) and self._loading_tracker.done)
         )
-        if not need_enemies:
+        need_minimap = (
+            float(getattr(self.settings, "minimap_width_ratio", 0.0) or 0.0) <= 0.0
+            and not (getattr(self, "_minimap_tracker", None) and self._minimap_tracker.done)
+            and not (self.state.get("shop") or {}).get("open")
+        )
+        if not need_enemies and not need_minimap:
             return
         speed = getattr(self.settings, "speed_factor", 1.0)
         interval = 0.60 * speed
@@ -1284,11 +1312,33 @@ class Engine:
             frame = capture.grab(rect)
             if capture.is_blank(frame):
                 return
-            if not loading.looks_like_loading_screen(frame):
-                return
-            self.scan_loading_enemies(frame, name_reader=self._read_loading_hero_name)
+            is_loading = loading.looks_like_loading_screen(frame)
+            if need_enemies and is_loading:
+                self.scan_loading_enemies(frame, name_reader=self._read_loading_hero_name)
+            elif need_minimap and not is_loading:
+                self._observe_minimap_scale(frame)
         except Exception:
-            log.debug("局内加载页辅助识别跳过", exc_info=True)
+            log.debug("局内加载页/小地图辅助识别跳过", exc_info=True)
+
+    def _observe_minimap_scale(self, frame) -> float | None:
+        """首次进入真实对局时检测右下角小地图缩放比例，连续 2 帧一致后持久化到设置，后续一直沿用。"""
+        from .vision import minimap
+
+        tracker = getattr(self, "_minimap_tracker", None)
+        if tracker is None:
+            tracker = minimap.MinimapScaleTracker()
+            self._minimap_tracker = tracker
+        ratio = tracker.observe(frame)
+        if ratio is not None:
+            self.settings.minimap_width_ratio = ratio
+            if hasattr(self.settings, "save"):
+                self.settings.save()
+            log.info(
+                "右下角小地图宽度比例已首次校准并持久化：%.4f（约 %.0f%% 默认比例）",
+                ratio,
+                ratio / minimap.DEFAULT_MINIMAP_RATIO * 100.0,
+            )
+        return ratio
 
     def _shop_loop_step(
         self,
@@ -1350,7 +1400,8 @@ class Engine:
                     self._set(shop=None)
             else:
                 shop_degraded = (self.state.get("shop") or {}).get("quality") == "degraded"
-                rescan_gap = 0.08 if shop_degraded else 0.24
+                base_gap = 0.45 if getattr(self.settings, "low_power_mode", False) else 0.24
+                rescan_gap = 0.08 if shop_degraded else base_gap
                 if not shop_open or cur_now - last_full_shop >= rescan_gap:
                     t_grab0 = time.perf_counter()
                     frame = capture.grab(rect, mask=False)
@@ -1468,8 +1519,80 @@ class Engine:
                 )
             except Exception:
                 log.debug("商店/记分板监测线程跳过", exc_info=True)
-            # 开店期间按 30ms 极速探针监测顶栏（仅 <0.4ms 微裁剪，全屏重扫仍保持 240ms），砍掉按 P 退店残影
-            self._stop.wait(0.03 if (self.state.get("shop") or {}).get("open") else 0.15)
+            # 开店期间按 30ms 极速探针监测顶栏（低配省电模式 60ms），全屏重扫按 rescan_gap 节流
+            open_wait = 0.06 if getattr(self.settings, "low_power_mode", False) else 0.03
+            closed_wait = 0.28 if getattr(self.settings, "low_power_mode", False) else 0.15
+            self._stop.wait(open_wait if (self.state.get("shop") or {}).get("open") else closed_wait)
+        capture.release()
+
+    def _shop_close_watchdog_step(self, rect) -> bool:
+        """独立 25ms 关店看门狗单步：仅做 <0.4ms 顶栏微裁剪，不受 scan_shop 重计算阻塞。返回 True 表示触发了关店。"""
+        from .vision import capture
+        from .vision import shop as shop_mod
+
+        cur_shop = self.state.get("shop")
+        if not isinstance(cur_shop, dict) or not cur_shop.get("open"):
+            return False
+        apx = cur_shop.get("anchor_px")
+        if (
+            isinstance(apx, (list, tuple))
+            and len(apx) == 4
+            and apx[2] > apx[0]
+            and apx[3] > apx[1]
+            and apx[0] >= rect.left
+            and apx[1] >= rect.top
+            and apx[2] <= rect.left + rect.width
+            and apx[3] <= rect.top + rect.height
+        ):
+            ax0, ay0, ax1, ay1 = int(apx[0]), int(apx[1]), int(apx[2]), int(apx[3])
+        else:
+            ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
+                shop_mod.DEFAULT_LAYOUT.anchor_box,
+                rect.width,
+                rect.height,
+                (rect.left, rect.top),
+                anchor="center",
+            )
+        if ax1 <= ax0 or ay1 <= ay0:
+            return False
+        strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
+        still_open = shop_mod.looks_like_shop_chrome_crop(strip)
+        if still_open and getattr(self, "_shop_anchor_fp", None) is not None:
+            if not shop_mod.anchor_matches_fingerprint(strip, self._shop_anchor_fp):
+                still_open = False
+        if not still_open:
+            self._shop_anchor_fp = None
+            if getattr(self, "_shop_view_cache", None) is not None:
+                self._shop_view_cache.clear_live()
+            self._set(shop=None)
+            return True
+        return False
+
+    def _shop_close_watchdog(self) -> None:
+        """独立极轻量关店看门狗线程：只在商店打开时以 25ms 频率检测顶栏，彻底消除前期冷启动 scan_shop 导致的关店拖影。"""
+        from .vision import capture
+
+        while not self._stop.is_set():
+            if self.state.get("phase") != "ingame":
+                capture.release()
+                self._stop.wait(0.35)
+                continue
+            cur_shop = self.state.get("shop")
+            if not isinstance(cur_shop, dict) or not cur_shop.get("open"):
+                self._stop.wait(0.08)
+                continue
+            hwnd = win.find_game_window()
+            rect = win.client_rect(hwnd)
+            if not rect or not win.is_foreground(hwnd):
+                self._shop_anchor_fp = None
+                self._set(shop=None)
+                self._stop.wait(0.15)
+                continue
+            try:
+                self._shop_close_watchdog_step(rect)
+            except Exception:
+                log.debug("关店看门狗单步跳过", exc_info=True)
+            self._stop.wait(0.045 if getattr(self.settings, "low_power_mode", False) else 0.025)
         capture.release()
 
     def search_heroes(self, query: str = "", limit: int = 12) -> list[dict]:
