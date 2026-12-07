@@ -16,7 +16,7 @@ import logging
 import time
 from html import escape
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
@@ -37,7 +37,9 @@ log = logging.getLogger(__name__)
 
 RARITY_CN = {"silver": "白银", "gold": "黄金", "prismatic": "棱彩"}
 VERDICT = {"best": ("首选", QColor(95, 211, 141)), "ok": ("可选", QColor(98, 168, 255)),
-           "reroll": ("可考虑刷新", QColor(255, 122, 107)), "unknown": ("未知", QColor(150, 150, 150)),
+           "reroll": ("可考虑刷新", QColor(255, 122, 107)),
+           "rerolled_low": ("偏弱 · 已重随", QColor(239, 138, 98)),
+           "unknown": ("未知", QColor(150, 150, 150)),
            "nodata": ("无数据", QColor(150, 150, 150))}
 # 某张卡没认出的前几秒写「识别中」：多是三选一刚弹出、卡还在翻，字没读全，1–2 秒内就能认出（1.1.4）。
 # 过了这个时间还认不出（新卡、被挡住）才写「未知」
@@ -314,7 +316,7 @@ class BadgeLayer(_Layer):
             if r.get("basis") == "excluded":  # 尊我为王这类：写明原因，免得以为是助手没数据
                 label = NODATA_NOTE
             if r.get("thin") == "too_few":
-                label = "样本太少 · 建议刷新"
+                label = "样本太少 · 已重随" if r.get("rerolled") else "样本太少 · 建议刷新"
             lines = []
             if r.get("score") is not None:
                 s = f"{r['score']:+.1f}"
@@ -337,6 +339,8 @@ class BadgeLayer(_Layer):
                 meta.insert(0, "未识别英雄 · 按全英雄数据")
             if meta:
                 lines.append(" · ".join(meta))
+            if r.get("reroll_alt_hint"):
+                lines.append(str(r["reroll_alt_hint"]))
             if r.get("crit_warning"):
                 lines.append(str(r["crit_warning"]))
             # 标题框只是标题文字那么宽（还没校准时）：字长的（尊我为王那句）按字撑开，不让底框比字窄
@@ -2467,6 +2471,12 @@ class ControlPanel(QWidget):
                 "</tr></table>")
 
 
+class _ShopSignalBridge(QObject):
+    """跨线程将引擎的商店开/关事件直推到 Qt 主线程，实现按 P 关店 <2ms 瞬时隐藏。"""
+
+    changed = Signal(bool)
+
+
 class Overlay:
     def __init__(self, engine):
         self.engine = engine
@@ -2486,16 +2496,34 @@ class Overlay:
         self.timer = QTimer()
         self.timer.timeout.connect(self._tick)
         self.timer.start(250)
-        # 商店框选快速同步定时器（90ms）：仅在开店或商店刚关闭时响应，消除关店残影
+        # 商店开/关事件直推：关店时 <2ms 隐藏 ShopLayer，不再苦等定时轮询
+        self._shop_bridge = _ShopSignalBridge()
+        self._shop_bridge.changed.connect(self._on_shop_state_changed, Qt.QueuedConnection)
+        if hasattr(engine, "add_shop_listener"):
+            engine.add_shop_listener(self._shop_bridge.changed.emit)
+        # 商店框选快速同步定时器（90ms 兜底）：仅在开店或需对齐窗口位置时运行
         self._shop_timer = QTimer()
         self._shop_timer.timeout.connect(self._tick_shop_fast)
         self._shop_timer.start(90)
+
+    def _on_shop_state_changed(self, is_open: bool) -> None:
+        if getattr(self, "shop", None) is None:
+            return
+        if not is_open:
+            self.shop.shop = None
+            if self.shop.isVisible():
+                self.shop.hide()
+            return
+        self._tick_shop_fast()
 
     def _tick_shop_fast(self) -> None:
         if not getattr(self, "visible", True) or getattr(self, "shop", None) is None:
             return
         cur_shop = self.engine.state.get("shop") if hasattr(self.engine, "state") else None
-        if not cur_shop and not self.shop.isVisible():
+        if not cur_shop:
+            if self.shop.shop is not None or self.shop.isVisible():
+                self.shop.shop = None
+                self.shop.hide()
             return
         snap = self.engine.snapshot()
         game = win.find_game_window()

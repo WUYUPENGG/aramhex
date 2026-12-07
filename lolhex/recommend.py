@@ -180,7 +180,13 @@ def _cards(slots) -> str:
     return "四张" if len(slots) == 4 else "三张"
 
 
-def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) -> dict:
+def evaluate(
+    store,
+    hero_id: str | None,
+    slots: list[str | None],
+    k: int = 300,
+    rerolled_columns: list[bool] | tuple[bool, ...] | None = None,
+) -> dict:
     # 重算也会由界面点击触发；网络更新交给 Engine 的后台预取。
     hero = store.hero(hero_id, allow_network=False) if hero_id else None
     ag = store.win_data(hero_id, allow_network=False) if hero_id else None
@@ -357,7 +363,7 @@ def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) 
         advice += "（未识别英雄，按全英雄数据）"
 
     pentakill = pentakill_rates(store, hero_id) if any(a in PENTAKILL for a in slots if a) else None
-    return {
+    ev = {
         "hero_id": hero_id,
         "base_win": base,
         "slots": results,
@@ -367,3 +373,70 @@ def evaluate(store, hero_id: str | None, slots: list[str | None], k: int = 300) 
         "sources": {"tencent_date": (hero or {}).get("date"), "win_source": label,
                     "data_patch": (ag or {}).get("patch"), "patch": store.static.get("patch")},
     }
+    if rerolled_columns is not None:
+        apply_reroll_state(ev, rerolled_columns)
+    return ev
+
+
+def apply_reroll_state(ev: dict | None, rerolled_columns: list[bool] | tuple[bool, ...] | None) -> dict | None:
+    """结合每列是否已使用单次重随，修正过期的「可考虑刷新」提示并优先指引重随其他未刷新卡位。"""
+    if not isinstance(ev, dict) or not rerolled_columns:
+        return ev
+    results = ev.get("slots") or []
+    flags = tuple(
+        bool(rerolled_columns[i]) if i < len(rerolled_columns) else False
+        for i in range(len(results))
+    )
+    for idx, r in enumerate(results):
+        r["rerolled"] = flags[idx]
+    ev["rerolled_columns"] = flags
+    if not any(flags):
+        ev["reroll_suggestions"] = []
+        return ev
+
+    scored = [r for r in results if r.get("score") is not None]
+    best_idx = ev.get("best_index")
+    best = results[best_idx] if isinstance(best_idx, int) and 0 <= best_idx < len(results) else None
+    rerollable_weak = [
+        r for r in scored
+        if not r.get("rerolled")
+        and (r.get("verdict") == "reroll" or r["score"] < REROLL_BELOW or r.get("thin") == "too_few")
+    ]
+    rerollable_weak.sort(key=lambda r: (0 if r.get("thin") == "too_few" else 1, r["score"], r["index"]))
+    ev["reroll_suggestions"] = [r["index"] for r in rerollable_weak]
+
+    for r in results:
+        if r.get("rerolled") and r.get("verdict") == "reroll":
+            r["verdict"] = "rerolled_low"
+            reasons = r.setdefault("reasons", [])
+            if "该位置已使用过重随，无法再次刷新" not in reasons:
+                reasons.append("该位置已使用过重随，无法再次刷新")
+            other_targets = [x for x in rerollable_weak if x["index"] != r["index"]]
+            if other_targets:
+                alt_name = str(other_targets[0].get("name") or f"第{other_targets[0]['index'] + 1}张")
+                r["reroll_alt_hint"] = f"可改重随「{alt_name}」"
+                alt_reason = f"建议改重随未刷新的「{alt_name}」"
+                if alt_reason not in reasons:
+                    reasons.append(alt_reason)
+            else:
+                r["reroll_alt_hint"] = None
+
+    if best is not None and not best.get("sample_warning"):
+        suffix = ""
+        if best.get("basis") == "pbe":
+            suffix += "（测试服数据）"
+        if best.get("basis") == "tier_only":
+            suffix += "（没有胜率数据，按官方层级）"
+        if not ev.get("hero_id"):
+            suffix += "（未识别英雄，按全英雄数据）"
+        all_weak = len(scored) == len(results) and all(r["score"] < REROLL_BELOW for r in scored)
+        if all_weak:
+            if rerollable_weak:
+                target_names = "、".join(f"「{x.get('name')}」" for x in rerollable_weak[:2])
+                ev["advice"] = f"{_cards(results)}都不理想，建议重随未刷新的{target_names}；若不刷就拿「{best.get('name')}」{suffix}"
+            else:
+                ev["advice"] = f"{_cards(results)}均已重随，直接拿相对最好的「{best.get('name')}」{suffix}"
+        elif best["score"] < 1.5 and rerollable_weak:
+            target_names = "、".join(f"「{x.get('name')}」" for x in rerollable_weak[:2])
+            ev["advice"] = f"首选「{best.get('name')}」；若想博上限可重随未刷新的{target_names}{suffix}"
+    return ev

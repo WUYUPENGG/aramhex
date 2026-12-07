@@ -503,6 +503,32 @@ def looks_like_shop_chrome_crop(crop) -> bool:
     return False
 
 
+def anchor_fingerprint(crop) -> np.ndarray | None:
+    """<0.05ms 商店顶栏缩略指纹（48×12 BGR int16），用于已开店时的极速关店探针防误判。"""
+    if crop is None or getattr(crop, "size", 0) == 0:
+        return None
+    return cv2.resize(crop, (48, 12), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+
+def anchor_matches_fingerprint(
+    crop,
+    ref_fp: np.ndarray | None,
+    *,
+    max_mad: float = 20.0,
+    max_changed_ratio: float = 0.48,
+) -> bool:
+    """判断当前顶栏条带是否仍与已开商店顶栏一致（切页签/买装备仅变局部 <20%，按 P 关店整条剧变）。"""
+    if ref_fp is None:
+        return True
+    cur_fp = anchor_fingerprint(crop)
+    if cur_fp is None or cur_fp.shape != ref_fp.shape:
+        return False
+    px_diff = np.abs(cur_fp - ref_fp).mean(axis=2)
+    mad = float(px_diff.mean())
+    changed_ratio = float(np.mean(px_diff > 24.0))
+    return mad <= max_mad and changed_ratio <= max_changed_ratio
+
+
 def _looks_like_shop_chrome(img, anchor_box: tuple[float, float, float, float]) -> bool:
     """<0.3ms 快速外观初筛：用于未开商店时零开销跳过。"""
     return looks_like_shop_chrome_crop(_crop(img, anchor_box, anchor="center"))

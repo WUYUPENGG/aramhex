@@ -155,6 +155,8 @@ class Engine:
         self._inventory_tracker = InventoryTracker()  # 底部 6 格已购装备独立追踪器（与商店开关解耦）
         self._enemy_roster = EnemyRosterState()  # 敌方 5 槽位来源优先级状态机（手动 > 加载页 > 记分板）
         self._shop_memo = None         # 局内商店格子静止缓存（模块 B）
+        self._shop_anchor_fp = None    # 已开商店顶栏缩略指纹（30ms 极速关店探针，杜绝冰面/HDR 误判残影）
+        self._shop_listeners: list = []  # 商店开/关事件直推监听（砍掉 90ms UI 定时轮询残影）
         self._last_aux_scan = 0.0
         from .data.icons import IconCache
         self.icons = IconCache(self.home / "data" / "img", allow_network=False)
@@ -244,9 +246,30 @@ class Engine:
         s["candidates"] = [self.store.heroes.get(h, {"id": h}) for h in s["hero_candidates"]]
         return s
 
+    def add_shop_listener(self, fn) -> None:
+        """注册商店开/关状态变化监听（在状态变更后立即触发，供 UI 毫秒级隐藏关店框选）。"""
+        listeners = getattr(self, "_shop_listeners", None)
+        if listeners is None:
+            listeners = []
+            self._shop_listeners = listeners
+        if callable(fn) and fn not in listeners:
+            listeners.append(fn)
+
     def _set(self, **kw) -> None:
+        shop_changed: bool | None = None
         with self._lock:
+            if "shop" in kw:
+                was_open = bool((self.state.get("shop") or {}).get("open"))
+                now_open = bool((kw["shop"] or {}).get("open")) if isinstance(kw["shop"], dict) else False
+                if was_open != now_open:
+                    shop_changed = now_open
             self.state.update(kw)
+        if shop_changed is not None:
+            for fn in list(getattr(self, "_shop_listeners", None) or ()):
+                try:
+                    fn(shop_changed)
+                except Exception:
+                    log.debug("商店状态监听回调异常", exc_info=True)
 
     # ---------- 玩家操作 ----------
 
@@ -1047,7 +1070,15 @@ class Engine:
         self._set(inventory=inv_snap)
         return inv_snap
 
-    def scan_shop(self, img, origin: tuple[int, int] = (0, 0), *, anchor_reader=None, layout=None) -> dict | None:
+    def scan_shop(
+        self,
+        img,
+        origin: tuple[int, int] = (0, 0),
+        *,
+        anchor_reader=None,
+        layout=None,
+        publish_guard=None,
+    ) -> dict | None:
         """模块 B：识别局内商店格子与已购装备，并融合单件统计、顺位和规则推荐写入 state['shop'] 与 state['inventory']。"""
         if not getattr(self.settings, "shop_overlay", True):
             self._set(shop=None)
@@ -1209,6 +1240,15 @@ class Engine:
             "hud_scale": raw.get("hud_scale", 1.0),
             "timing_ms": raw.get("timing_ms"),
         }
+        if callable(publish_guard) and not publish_guard(shop_state):
+            if getattr(self, "_shop_view_cache", None) is not None:
+                self._shop_view_cache.clear_live()
+            self._shop_anchor_fp = None
+            if self.state.get("shop") is not None:
+                self._set(shop=None, inventory=inv_snap)
+            else:
+                self._set(inventory=inv_snap)
+            return None
         self._set(shop=shop_state, inventory=inv_snap)
         return shop_state
 
@@ -1271,18 +1311,38 @@ class Engine:
         shop_hit = False
 
         if want_shop:
-            ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
-                shop_mod.DEFAULT_LAYOUT.anchor_box,
-                rect.width,
-                rect.height,
-                (rect.left, rect.top),
-                anchor="center",
-            )
+            cur_shop_obj = self.state.get("shop") or {}
+            apx = cur_shop_obj.get("anchor_px") if shop_open else None
+            if (
+                isinstance(apx, (list, tuple))
+                and len(apx) == 4
+                and apx[2] > apx[0]
+                and apx[3] > apx[1]
+                and apx[0] >= rect.left
+                and apx[1] >= rect.top
+                and apx[2] <= rect.left + rect.width
+                and apx[3] <= rect.top + rect.height
+            ):
+                ax0, ay0, ax1, ay1 = int(apx[0]), int(apx[1]), int(apx[2]), int(apx[3])
+            else:
+                ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
+                    shop_mod.DEFAULT_LAYOUT.anchor_box,
+                    rect.width,
+                    rect.height,
+                    (rect.left, rect.top),
+                    anchor="center",
+                )
+            strip = None
             if ax1 > ax0 and ay1 > ay0:
                 # 商店与装备图标比对不走 OCR，使用 mask=False 彻底消除浮窗外框导致的自遮挡闪烁闭环
                 strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
                 shop_hit = shop_mod.looks_like_shop_chrome_crop(strip)
+                # 开店状态下叠加顶栏缩略指纹比对：切页签/买装备仅改局部，按 P 关店整条剧变，彻底防冰面/HDR 误判残影
+                if shop_hit and shop_open and getattr(self, "_shop_anchor_fp", None) is not None:
+                    if not shop_mod.anchor_matches_fingerprint(strip, self._shop_anchor_fp):
+                        shop_hit = False
             if not shop_hit:
+                self._shop_anchor_fp = None
                 if getattr(self, "_shop_view_cache", None) is not None:
                     self._shop_view_cache.clear_live()
                 if shop_open:
@@ -1296,9 +1356,31 @@ class Engine:
                     frame = capture.grab(rect, mask=False)
                     grab_ms = (time.perf_counter() - t_grab0) * 1000.0
                     if not capture.is_blank(frame):
-                        res = self.scan_shop(frame, (rect.left, rect.top))
+                        post_strip_holder: list = []
+
+                        def _verify_still_open(candidate: dict) -> bool:
+                            """写回前 <0.3ms 二次复核当前屏幕顶栏，杜绝 scan_shop 计算中途按 P 关店导致的旧帧回写残影。"""
+                            cand_px = candidate.get("anchor_px")
+                            if isinstance(cand_px, (list, tuple)) and len(cand_px) == 4 and cand_px[2] > cand_px[0] and cand_px[3] > cand_px[1]:
+                                px0, py0, px1, py1 = int(cand_px[0]), int(cand_px[1]), int(cand_px[2]), int(cand_px[3])
+                            else:
+                                px0, py0, px1, py1 = ax0, ay0, ax1, ay1
+                            if px1 <= px0 or py1 <= py0:
+                                return True
+                            pstrip = capture.grab(win.Rect(px0, py0, px1 - px0, py1 - py0), mask=False)
+                            if not shop_mod.looks_like_shop_chrome_crop(pstrip):
+                                return False
+                            post_strip_holder.append(pstrip)
+                            return True
+
+                        res = self.scan_shop(frame, (rect.left, rect.top), publish_guard=_verify_still_open)
                         last_full_shop = cur_now
                         last_inv_scan = cur_now
+                        if res and res.get("open"):
+                            ref_crop = post_strip_holder[0] if post_strip_holder else strip
+                            self._shop_anchor_fp = shop_mod.anchor_fingerprint(ref_crop)
+                        else:
+                            self._shop_anchor_fp = None
                         if not shop_open and res and res.get("open"):
                             timing = res.get("timing_ms") or {}
                             log.debug(
@@ -1386,7 +1468,8 @@ class Engine:
                 )
             except Exception:
                 log.debug("商店/记分板监测线程跳过", exc_info=True)
-            self._stop.wait(0.08 if (self.state.get("shop") or {}).get("open") else 0.15)
+            # 开店期间按 30ms 极速探针监测顶栏（仅 <0.4ms 微裁剪，全屏重扫仍保持 240ms），砍掉按 P 退店残影
+            self._stop.wait(0.03 if (self.state.get("shop") or {}).get("open") else 0.15)
         capture.release()
 
     def search_heroes(self, query: str = "", limit: int = 12) -> list[dict]:
@@ -2253,6 +2336,7 @@ class Engine:
             if getattr(self, "_enemy_roster", None) is not None:
                 self._enemy_roster.reset()
             self._shop_memo = None
+            self._shop_anchor_fp = None
             self._last_cs_allies = []
             if getattr(self, "_shop_view_cache", None) is not None:
                 self._shop_view_cache.reset()
@@ -2763,6 +2847,22 @@ class Engine:
                 # 新分数尚未算好也先隐藏已换卡列，另外两列继续画原来的完整结果。
                 self._mask_offer_columns([p or old != new for p, old, new in
                                           zip(offer.pending_columns, prev["slots"], slots)], context)
+            # 追踪每列是否已使用过单次重随：同组内有已知卡位换成了不同海克斯，且非整组同时换卡
+            if prev and len(prev["slots"]) == len(slots):
+                prev_rerolled = list(prev.get("rerolled_columns") or (False,) * len(slots))
+                changed_known = [
+                    i for i, (old, new) in enumerate(zip(prev["slots"], slots))
+                    if old is not None and new is not None and old != new
+                ]
+                if len(slots) >= 2 and len(changed_known) >= len(slots):
+                    rerolled_columns = (False,) * len(slots)
+                else:
+                    if not prev.get("corrected"):
+                        for i in changed_known:
+                            prev_rerolled[i] = True
+                    rerolled_columns = tuple(prev_rerolled)
+            else:
+                rerolled_columns = (False,) * len(slots)
             # 每列从什么时候开始没认出（浮窗前几秒写「识别中」，卡刚翻出来字没读全时不闪「未知」）
             now = time.monotonic()
             before = (prev or {}).get("unread_since") or [None] * len(slots)
@@ -2773,6 +2873,7 @@ class Engine:
                           "boxes": offer.boxes, "at": offer.at, "padded": offer.padded,
                           "source": offer.source, "observation": offer.observation,
                           "unread_since": unread_since, "pending_columns": offer.pending_columns,
+                          "rerolled_columns": rerolled_columns,
                           "_scan_context": context}
         # 计算期间保留上一对完整结果；新卡片和新评分一起发布，避免定时刷新的界面读到空评分而整组隐藏。
         evaluation = self._reevaluate(next_offer)
@@ -2796,6 +2897,7 @@ class Engine:
             return None
         with getattr(self.store, "_lock", nullcontext()):
             ev = recommend.evaluate(self.store, hid, slots, self.settings.smoothing_games)
+            recommend.apply_reroll_state(ev, offer.get("rerolled_columns"))
             # 若已获取本机 2999 实时属性，为会导致暴击溢出的暴击类海克斯卡附加预警标记
             live_stats = self.state.get("live_stats")
             picked_augs = list(self.state.get("picked_augments") or ())
