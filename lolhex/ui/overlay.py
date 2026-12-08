@@ -26,7 +26,7 @@ from ..config import OVERLAY_BGS
 from ..recommend import NODATA_NOTE
 from ..vision import window as win
 from .. import patch
-from . import buildview, single_instance
+from . import buildview, frame_styles, single_instance
 from .autoshot import AutoShot
 
 from .data_status import data_status_html
@@ -247,10 +247,50 @@ class BadgeLayer(_Layer):
         self.snapshot: dict = {}
         self.icons = None
         self._painted = None
+        self.frame_style: str = frame_styles.DEFAULT_FRAME_STYLE
+        self.low_power_mode: bool = False
+        self._anim_phase: float = 0.0
+        self._anim_t0: float = time.monotonic()
+        self._best_regions: list[QRegion] = []
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(33)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
 
     def hideEvent(self, e):
+        self._anim_timer.stop()
+        self._best_regions = []
         self._painted = None
         super().hideEvent(e)
+
+    def _sync_anim_timer(self) -> None:
+        want = (
+            self.isVisible()
+            and not self.low_power_mode
+            and self.frame_style != "classic"
+            and bool(self._best_regions)
+        )
+        if want:
+            if not self._anim_timer.isActive():
+                self._anim_t0 = time.monotonic()
+                self._anim_timer.start()
+        elif self._anim_timer.isActive():
+            self._anim_timer.stop()
+
+    def _on_anim_tick(self) -> None:
+        if (
+            not self.isVisible()
+            or self.low_power_mode
+            or self.frame_style == "classic"
+            or not self._best_regions
+        ):
+            self._anim_timer.stop()
+            return
+        self._anim_phase = ((time.monotonic() - self._anim_t0) * 0.45) % 1.0
+        dirty = QRegion()
+        for reg in self._best_regions:
+            dirty |= reg
+        if not dirty.isEmpty():
+            self.update(dirty)
 
     def band(self, rect, boxes) -> "win.Rect":
         """标签层的位置：三张卡标题框往外扩一圈，限制在游戏画面里、离边缘 EDGE 像素。
@@ -277,25 +317,38 @@ class BadgeLayer(_Layer):
         self.snapshot = snap
         ev, offer = snap.get("evaluation"), snap.get("offer")
         if not ev or not offer or rect is None:
+            self._anim_timer.stop()
+            self._best_regions = []
             self.hide()
             return
+        settings = snap.get("settings") or {}
+        self.frame_style = frame_styles.normalize_frame_style(settings.get("frame_style"))
+        self.low_power_mode = bool(settings.get("low_power_mode", False))
         self._place(self.band(rect, offer.get("boxes")), hwnd, target_h=rect.height)
         # 内容不变时不重画；单列刷新只更新显示变化的标签，避免另外两张一起闪。
         geometry = (offer.get("boxes"), offer.get("padded"), self.origin.x(), self.origin.y(),
                     self.target_h, round(self._scale(), 3), self.size())
         cards = {}
+        best_regions: list[QRegion] = []
         factor = _unit(self.target_h) / self._scale()
         for r, label, color, lines, badge, hint_rect, *_ in self._badge_layout(snap):
             region = QRegion()
+            badge_region = QRegion()
             for bounds in (badge, hint_rect):
                 if bounds is not None:
                     logical = QRectF(bounds.x()*factor, bounds.y()*factor,
                                      bounds.width()*factor, bounds.height()*factor)
-                    region |= logical.toAlignedRect().adjusted(-2, -2, 2, 2)
+                    padded = logical.toAlignedRect().adjusted(-10, -10, 10, 10)
+                    region |= padded
+                    if bounds is badge:
+                        badge_region |= padded
+            if r.get("verdict") == "best" and not badge_region.isEmpty():
+                best_regions.append(badge_region)
             hint = r.get("item_hint")
-            hint_win = snap.get("settings", {}).get("show_winrate", True) if hint else None
-            visual = (label, color.rgba(), lines, hint, hint_win, badge, hint_rect)
+            hint_win = settings.get("show_winrate", True) if hint else None
+            visual = (label, color.rgba(), lines, hint, hint_win, badge, hint_rect, self.frame_style)
             cards[r["index"]] = (copy.deepcopy(visual), region)
+        self._best_regions = best_regions
         previous = self._painted
         self._painted = (copy.deepcopy(geometry), cards)
         if previous is None or previous[0] != geometry:
@@ -311,6 +364,7 @@ class BadgeLayer(_Layer):
                         dirty |= after[1]
             if not dirty.isEmpty():
                 self.update(dirty)
+        self._sync_anim_timer()
 
     def _badge_layout(self, snap):
         ev, offer = snap["evaluation"], snap["offer"]
@@ -414,25 +468,31 @@ class BadgeLayer(_Layer):
         f_small = QFont("Microsoft YaHei UI", 9)
         fm_small = QFontMetrics(f_small, self)
         drawn = []
+        animated = (not self.low_power_mode) and (self.frame_style != "classic")
+        tx_shift = 4 if self.frame_style == "tactical" else 0
         for r, label, color, lines, rect, hr, cx, y0, yc in self._badge_layout(snap):
             drawn.append(rect)
-            is_best = r["verdict"] == "best"
-            _paint_glass_card(
+            frame_styles.paint_augment_badge(
                 p,
                 rect,
-                radius=8,
-                border_color=color,
-                border_width=2.0 if is_best else 1.2,
+                color,
+                style=self.frame_style,
+                verdict=str(r.get("verdict") or "ok"),
                 alpha=226,
-                glow=is_best,
+                phase=self._anim_phase,
+                animated=animated,
             )
             p.setFont(f_big)
             p.setPen(color)
-            p.drawText(QRect(rect.x(), rect.y() + 4, rect.width(), 24), Qt.AlignHCenter, label)
+            p.drawText(QRect(rect.x() + tx_shift, rect.y() + 4, rect.width() - tx_shift, 24), Qt.AlignHCenter, label)
             p.setFont(f_small)
             p.setPen(QColor(225, 228, 235))
             for k, ln in enumerate(lines):
-                p.drawText(QRect(rect.x() + 4, rect.y() + 28 + 18 * k, rect.width() - 8, 18), Qt.AlignHCenter, ln)
+                p.drawText(
+                    QRect(rect.x() + 4 + tx_shift, rect.y() + 28 + 18 * k, rect.width() - 8 - tx_shift, 18),
+                    Qt.AlignHCenter,
+                    ln,
+                )
             hint = r.get("item_hint")
             if hint:
                 self._paint_item_hint(p, hint, hr, fm_small, show_win)
@@ -890,6 +950,48 @@ class ShopLayer(_Layer):
         self.shop: dict | None = None
         self.show_win = True
         self.bg_alpha = 218
+        self.frame_style: str = frame_styles.DEFAULT_FRAME_STYLE
+        self.low_power_mode: bool = False
+        self._anim_phase: float = 0.0
+        self._anim_t0: float = time.monotonic()
+        self._has_hot_slot: bool = False
+        self._last_sig = None
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(33)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
+
+    def hideEvent(self, e):
+        self._anim_timer.stop()
+        self._has_hot_slot = False
+        self._last_sig = None
+        super().hideEvent(e)
+
+    def _sync_anim_timer(self) -> None:
+        want = (
+            self.isVisible()
+            and not self.low_power_mode
+            and self.frame_style != "classic"
+            and self._has_hot_slot
+        )
+        if want:
+            if not self._anim_timer.isActive():
+                self._anim_t0 = time.monotonic()
+                self._anim_timer.start()
+        elif self._anim_timer.isActive():
+            self._anim_timer.stop()
+
+    def _on_anim_tick(self) -> None:
+        if (
+            not self.isVisible()
+            or self.low_power_mode
+            or self.frame_style == "classic"
+            or not self.shop
+            or not self._has_hot_slot
+        ):
+            self._anim_timer.stop()
+            return
+        self._anim_phase = ((time.monotonic() - self._anim_t0) * 0.45) % 1.0
+        self.update()
 
     def update_from(self, snap: dict, rect, hwnd: int = 0) -> None:
         settings = snap.get("settings") or {}
@@ -901,19 +1003,32 @@ class ShopLayer(_Layer):
             or not shop.get("slots")
             or rect is None
         ):
+            self._anim_timer.stop()
+            self._has_hot_slot = False
+            self._last_sig = None
             self.shop = None
             self.hide()
             return
         self.show_win = settings.get("show_winrate", True)
+        self.frame_style = frame_styles.normalize_frame_style(settings.get("frame_style"))
+        self.low_power_mode = bool(settings.get("low_power_mode", False))
         opacity = int(settings.get("overlay_opacity", 85))
         self.bg_alpha = max(100, min(255, int(round(opacity * 2.55))))
         self._place(rect, hwnd)
+        self._has_hot_slot = any(
+            isinstance(s, dict)
+            and not s.get("skipped")
+            and not s.get("owned")
+            and (s.get("is_next") or s.get("is_starter") or s.get("source") == "rule")
+            for s in (shop.get("slots") or ())
+        ) or bool(isinstance(shop.get("nav_hint"), dict) and shop["nav_hint"].get("target_box"))
         # 忽略每 240ms 变化的 timing_ms，避免画面无变化时触发无意义重绘引起视觉微闪
-        cur_sig = {k: v for k, v in shop.items() if k != "timing_ms"}
-        prev_sig = {k: v for k, v in self.shop.items() if k != "timing_ms"} if isinstance(self.shop, dict) else None
-        if cur_sig != prev_sig:
+        cur_sig = (self.frame_style, self.low_power_mode, {k: v for k, v in shop.items() if k != "timing_ms"})
+        if cur_sig != self._last_sig:
+            self._last_sig = cur_sig
             self.shop = shop
             self.update()
+        self._sync_anim_timer()
 
     @staticmethod
     def _counter_badge(slot: dict) -> str:
@@ -976,7 +1091,8 @@ class ShopLayer(_Layer):
         dpr = self._scale()
         ox, oy = self.origin.x(), self.origin.y()
         build_stage = shop.get("build_stage") or ""
-        for s in shop.get("slots") or ():
+        animated = (not self.low_power_mode) and (self.frame_style != "classic")
+        for slot_idx, s in enumerate(shop.get("slots") or ()):
             box = s.get("box")
             if not box or len(box) != 4:
                 continue
@@ -1025,9 +1141,20 @@ class ShopLayer(_Layer):
                     border = QColor(245, 158, 11)
                 badge_txt = f"{badge_txt}·暴击溢" if len(badge_txt) <= 4 else "⚠暴击溢出"
             frame = QRect(int(x0) - 2, int(y0) - 2, int(pw) + 4, int(ph) + 4)
-            p.setPen(QPen(border, 2))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(frame, 4, 4)
+            is_hot = (is_next or is_starter or is_rule) and not is_owned
+            is_iridescent = is_next or (is_rule and str(s.get("rule_id") or "").startswith("augment_"))
+            slot_phase = self._anim_phase + slot_idx * 0.14
+            frame_styles.paint_shop_slot_frame(
+                p,
+                frame,
+                border,
+                style=self.frame_style,
+                hot=is_hot,
+                iridescent=is_iridescent,
+                owned=is_owned,
+                phase=slot_phase,
+                animated=animated,
+            )
             # 只把四条边框登记为遮罩，中心图标留给后续识别读取
             drawn += [
                 QRect(frame.x(), frame.y(), frame.width(), 2),
@@ -1047,14 +1174,16 @@ class ShopLayer(_Layer):
                 stat = f" {int(round(pick * 100))}%"
             label = badge_txt + stat
             tag_rect = QRect(int(x0 - 6), int(y1 + 2), int(pw + 12), int(px * 1.55))
-            _paint_glass_card(
+            frame_styles.paint_shop_tag_pill(
                 p,
                 tag_rect,
-                radius=5,
-                border_color=QColor(border.red(), border.green(), border.blue(), 145),
-                border_width=1.0,
+                border,
+                style=self.frame_style,
                 alpha=self.bg_alpha,
-                glow=False,
+                hot=is_hot,
+                owned=is_owned,
+                phase=slot_phase,
+                animated=animated,
             )
             p.setPen(border)
             p.drawText(tag_rect, Qt.AlignCenter, QFontMetrics(font).elidedText(label, Qt.ElideRight, tag_rect.width() - 4))
@@ -1069,9 +1198,20 @@ class ShopLayer(_Layer):
                 tx0, ty0, tx1, ty1 = ((tbox[0] - ox) / dpr, (tbox[1] - oy) / dpr,
                                       (tbox[2] - ox) / dpr, (tbox[3] - oy) / dpr)
                 t_rect = QRect(int(tx0) - 3, int(ty0) - 3, int(tx1 - tx0) + 6, int(ty1 - ty0) + 6)
-                p.setPen(QPen(guide_col, 2.5))
-                p.setBrush(QColor(74, 222, 128, 36))
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(74, 222, 128, 30))
                 p.drawRoundedRect(t_rect, 6, 6)
+                frame_styles.paint_shop_slot_frame(
+                    p,
+                    t_rect,
+                    guide_col,
+                    style=self.frame_style,
+                    hot=True,
+                    iridescent=True,
+                    owned=False,
+                    phase=self._anim_phase,
+                    animated=animated,
+                )
                 drawn.append(t_rect)
             anchor = shop.get("anchor_px")
             if anchor and len(anchor) == 4:

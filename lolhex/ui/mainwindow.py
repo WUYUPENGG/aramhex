@@ -487,6 +487,16 @@ class MainWindow(QMainWindow):
         hotkey_lay.addWidget(self.hotkey_status)
         self.hotkey_label = label("详情快捷键")
         # 三选一标签放卡片上方还是下方，右边的示意图跟着选项变
+        from .frame_styles import FRAME_STYLES as _FRAME_STYLE_ITEMS, normalize_frame_style
+        self.set_frame_style = QComboBox()
+        for code, name in _FRAME_STYLE_ITEMS:
+            self.set_frame_style.addItem(name, code)
+        self.set_frame_style.setCurrentIndex(
+            max(0, self.set_frame_style.findData(normalize_frame_style(getattr(s, "frame_style", "prismatic"))))
+        )
+        self.set_frame_style.setToolTip(
+            "切换局内商店装备框选与海克斯三选一标注框的《英雄联盟》主题视觉风格；开启低配省电模式时自动使用静态边框以省电。"
+        )
         self.set_badge = QComboBox()
         for code, name in BADGE_POSITIONS:
             self.set_badge.addItem(name, code)
@@ -544,31 +554,33 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_lang, 0, 1, 1, 2)
         g.addWidget(label("外观模式"), 1, 0)
         g.addWidget(self.set_theme, 1, 1, 1, 2)
-        g.addWidget(label("浮窗位置"), 2, 0)
-        g.addWidget(self.set_corner, 2, 1, 1, 2)
-        g.addWidget(self.corner_hint, 3, 1, 1, 2)
-        g.addWidget(self.hotkey_label, 4, 0)
-        g.addWidget(self.hotkey_box, 4, 1, 1, 2)
+        g.addWidget(label("选取框风格"), 2, 0)
+        g.addWidget(self.set_frame_style, 2, 1, 1, 2)
+        g.addWidget(label("浮窗位置"), 3, 0)
+        g.addWidget(self.set_corner, 3, 1, 1, 2)
+        g.addWidget(self.corner_hint, 4, 1, 1, 2)
+        g.addWidget(self.hotkey_label, 5, 0)
+        g.addWidget(self.hotkey_box, 5, 1, 1, 2)
         self._show_hotkey_row()
         # 示意图比下拉框高：左边下拉框下面接着放功能开关与基础开关，示意图在右边对齐
-        g.addWidget(label("三选一标签"), 5, 0)
-        g.addWidget(self.set_badge, 5, 1)
-        g.addWidget(self.set_shop_overlay, 6, 1)
-        g.addWidget(self.set_enemy_rules, 7, 1)
-        g.addWidget(self.set_teammate_ocr, 8, 1)
-        g.addWidget(self.set_lcu_readonly, 9, 1)
-        g.addWidget(self.lcu_dir_box, 10, 1, 1, 2)
-        g.addWidget(self.set_live_client, 11, 1, 1, 2)
-        g.addWidget(self.set_low_power, 12, 1, 1, 2)
-        g.addWidget(self.set_pin_panel, 13, 1)
-        g.addWidget(self.set_pin_overlay, 14, 1)
-        g.addWidget(self.set_auto, 15, 1)
-        g.addWidget(self.set_data, 16, 1)
-        g.addWidget(self.set_usage, 17, 1)
-        g.addWidget(self.badge_preview, 5, 2, 5, 1, Qt.AlignTop | Qt.AlignRight)
+        g.addWidget(label("三选一标签"), 6, 0)
+        g.addWidget(self.set_badge, 6, 1)
+        g.addWidget(self.set_shop_overlay, 7, 1)
+        g.addWidget(self.set_enemy_rules, 8, 1)
+        g.addWidget(self.set_teammate_ocr, 9, 1)
+        g.addWidget(self.set_lcu_readonly, 10, 1)
+        g.addWidget(self.lcu_dir_box, 11, 1, 1, 2)
+        g.addWidget(self.set_live_client, 12, 1, 1, 2)
+        g.addWidget(self.set_low_power, 13, 1, 1, 2)
+        g.addWidget(self.set_pin_panel, 14, 1)
+        g.addWidget(self.set_pin_overlay, 15, 1)
+        g.addWidget(self.set_auto, 16, 1)
+        g.addWidget(self.set_data, 17, 1)
+        g.addWidget(self.set_usage, 18, 1)
+        g.addWidget(self.badge_preview, 6, 2, 5, 1, Qt.AlignTop | Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
-        for combo in (self.set_lang, self.set_corner, self.set_badge):
+        for combo in (self.set_lang, self.set_frame_style, self.set_corner, self.set_badge):
             combo.currentIndexChanged.connect(self._settings_edited)
         self.set_theme.currentIndexChanged.connect(self._theme_edited)
         for box in (self.set_shop_overlay, self.set_enemy_rules, self.set_teammate_ocr, self.set_lcu_readonly, self.set_live_client, self.set_low_power, self.set_pin_panel, self.set_pin_overlay, self.set_data, self.set_usage):
@@ -956,6 +968,8 @@ class MainWindow(QMainWindow):
                  (self.band_box, lambda w: w.setCurrentIndex(max(0, w.findData(s.data_band or ""))))]
         if hasattr(self, "set_theme"):
             pairs.append((self.set_theme, lambda w: w.setCurrentIndex(max(0, w.findData(getattr(s, "theme_mode", "system"))))))
+        if hasattr(self, "set_frame_style"):
+            pairs.append((self.set_frame_style, lambda w: w.setCurrentIndex(max(0, w.findData(getattr(s, "frame_style", "prismatic"))))))
         if hasattr(self, "set_shop_overlay"):
             pairs.append((self.set_shop_overlay, lambda w: w.setChecked(getattr(s, "shop_overlay", True))))
         if hasattr(self, "set_enemy_rules"):
@@ -1133,6 +1147,8 @@ class MainWindow(QMainWindow):
         rules_changed = False
         if hasattr(self, "set_shop_overlay"):
             s.set_by_user("shop_overlay", self.set_shop_overlay.isChecked())
+        if hasattr(self, "set_frame_style"):
+            s.set_by_user("frame_style", self.set_frame_style.currentData() or "prismatic")
         if hasattr(self, "set_enemy_rules"):
             rules_changed = s.enemy_rules != self.set_enemy_rules.isChecked()
             s.set_by_user("enemy_rules", self.set_enemy_rules.isChecked())

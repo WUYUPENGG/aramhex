@@ -256,6 +256,8 @@ class Engine:
             "game_lang": getattr(st, "game_lang", "zh_CN"),
             "theme_mode": getattr(st, "theme_mode", "system"),
             "ui_preset": getattr(st, "ui_preset", "liquid"),
+            "frame_style": getattr(st, "frame_style", "prismatic"),
+            "low_power_mode": getattr(st, "low_power_mode", False),
             "shop_overlay": getattr(st, "shop_overlay", True),
             "enemy_rules": getattr(st, "enemy_rules", True),
             "teammate_ocr": getattr(st, "teammate_ocr", True),

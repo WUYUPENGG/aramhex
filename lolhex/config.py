@@ -54,6 +54,7 @@ DEFAULT_OVERLAY_HOTKEY = ""
 OVERLAY_BGS = (("standard", "透明"), ("dark", "半透明"), ("solid", "不透明"))
 THEME_MODES = ("system", "light", "dark")
 UI_PRESETS = ("liquid", "apple", "esports")
+FRAME_STYLES = ("prismatic", "hextech", "freljord", "tactical", "classic")
 # 去掉的设置项：老设置文件里有也不再写回（1.1.1 删了 2999 接口；浮窗不再对截图隐身，录屏开关也删了；
 # 自动截图只是调试用，设置页去掉，只在调试模式（debug.txt）下截）
 REMOVED = {"use_liveclient", "allow_capture", "auto_screenshot"}
@@ -216,6 +217,7 @@ class Settings:
     # 外观与新功能开关（v2 前后端契约，见 docs/API_CONTRACT.md）
     theme_mode: str = "system"      # system / light / dark
     ui_preset: str = "liquid"       # liquid / apple / esports
+    frame_style: str = "prismatic"  # 商店/海克斯选取框风格：prismatic(默认)/hextech/freljord/tactical/classic
     shop_overlay: bool = True       # 局内商店装备框选
     enemy_rules: bool = True        # 基于敌方阵容的规则式出装提示（显式标注非统计结论）
     teammate_ocr: bool = True       # 选人左下角聊天框队友 ID 识别
@@ -326,6 +328,8 @@ class Settings:
             s.theme_mode = "system"
         if s.ui_preset not in UI_PRESETS:
             s.ui_preset = "liquid"
+        if s.frame_style not in FRAME_STYLES:
+            s.frame_style = "prismatic"
         for flag in ("shop_overlay", "enemy_rules", "teammate_ocr", "lcu_readonly_history"):
             if not isinstance(getattr(s, flag), bool):
                 setattr(s, flag, True)
