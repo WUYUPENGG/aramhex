@@ -9,39 +9,46 @@
     "anti_heal": {
       "label": "克制高回复/吸血",
       "priority": 100,
-      "trigger_enemies": ["16", "267", "36", "8", "266", "517", "50", "141", "122", "19", "48", "350", "235"],
-      "trigger_items": ["3072", "3153", "3083", "3065", "6617", "4633", "2517"],
+      "trigger_enemies": ["16", "267", "36", "8", "266", "517", "50", "141", "122", "19", "48", "350", "235", "233", "200", "234", "154", "106", "75", "420", "895", "77", "902"],
+      "trigger_items": ["3072", "3153", "3083", "3065", "6617", "4633", "2517", "6610"],
       "trigger_augments": ["1037"],
       "prefer_component_first": true,
-      "avoid_early_complete": ["6609", "3165"],
-      "advice": "敌方高回复/吸血威胁，优先补 800g 重伤小件卡节奏，避免过早裸合低性价比重伤大件",
+      "avoid_early_complete": [],
+      "advice": "敌方高回复/吸血威胁，优先按自身定位补对应重伤（前中期先卡 800g 小件，后期合对应属性成装）",
       "items_by_role": {
         "ad": [
-          {"item_id": "3123", "stage": "component", "note": "800g 性价比最高，先卡小件"},
-          {"item_id": "3033", "stage": "complete", "note": "后期补穿甲再合大件"}
+          {"item_id": "3123", "stage": "component", "note": "800g 物理重伤小件，性价比最高"},
+          {"item_id": "3033", "stage": "complete", "note": "射手/刺客物理穿透重伤成装"}
+        ],
+        "fighter": [
+          {"item_id": "3123", "stage": "component", "note": "800g 物理重伤小件，性价比最高"},
+          {"item_id": "6609", "stage": "complete", "note": "战士专属攻击+血量+急速重伤成装"}
         ],
         "ap": [
-          {"item_id": "3916", "stage": "component", "note": "800g 持续 AOE 法师收益极高"},
-          {"item_id": "3165", "stage": "complete", "note": "仅在后期格子紧时再升级"}
+          {"item_id": "3916", "stage": "component", "note": "800g 法师持续 AOE 重伤小件"},
+          {"item_id": "3165", "stage": "complete", "note": "法师重伤成装，格子紧时合成"}
         ],
         "tank": [
-          {"item_id": "3076", "stage": "component", "note": "800g 对抗普攻吸血性价比极高"},
-          {"item_id": "3075", "stage": "complete", "note": "2450g 便宜成型快"}
+          {"item_id": "3076", "stage": "component", "note": "800g 坦克反伤重伤小件"},
+          {"item_id": "3075", "stage": "complete", "note": "坦克护甲重伤成装，便宜成型快"}
         ]
       }
     },
     "anti_shield": {
-      "label": "克制厚护盾/软辅",
+      "label": "克制厚护盾/软辅/盾装",
       "priority": 95,
-      "trigger_enemies": ["43", "117", "40", "223", "25", "147", "497", "37", "875", "888"],
-      "trigger_items": ["3190", "6617", "3107", "3053", "2504"],
+      "trigger_enemies": ["43", "117", "40", "223", "25", "147", "497", "37", "875", "888", "902", "427", "98", "157", "777", "61", "99", "82", "799", "44", "3", "164"],
+      "trigger_items": ["3190", "6617", "3107", "3053", "2504", "6673", "3156", "3040", "3119", "6692"],
       "trigger_augments": ["1037", "1018"],
       "prefer_component_first": false,
       "avoid_early_complete": [],
-      "advice": "敌方护盾厚度高，物理/刺客位第 2–3 件出巨蛇之牙（2500g）性价比极高",
+      "advice": "敌方护盾偏厚（含护盾英雄/盾装/全局护盾海克斯），物理/战士/刺客位优先补巨蛇之牙（2500g）",
       "items_by_role": {
         "ad": [
-          {"item_id": "6695", "stage": "complete", "note": "2500g 破盾神装，物理位高收益"}
+          {"item_id": "6695", "stage": "complete", "note": "2500g 破盾神装，射手/刺客极高收益"}
+        ],
+        "fighter": [
+          {"item_id": "6695", "stage": "complete", "note": "2500g 破盾神装，战士/切入位克全队护盾必选"}
         ],
         "ap": [
           {"item_id": "4645", "stage": "complete", "note": "AP 缺直接破盾装，优先影焰补斩杀爆发"},
@@ -155,10 +162,10 @@
       "note": "拿到珠光护手/易损后优先高爆发与暴击加成装"
     },
     "burn_haste": {
-      "label": "高频技能/灼烧流",
-      "augment_ids": ["1045", "1068", "1388", "1030", "1058"],
-      "boost_items": ["2503", "6653", "4629", "3161", "2517"],
-      "note": "高频释放技能优先灼烧与技能急速装备"
+      "label": "炼狱灼烧流",
+      "augment_ids": ["1045"],
+      "boost_items": ["2503", "6653"],
+      "note": "拿到炼狱导管后优先法系持续灼烧装（不劫持常规核心顺序）"
     },
     "hp_stack": {
       "label": "血量成长/巨坦流",

@@ -1238,7 +1238,10 @@ class ControlPanel(QWidget):
         self.body_win.installEventFilter(self)  # 打字中途详情失去前台
         self.confirm_hero = QPushButton("确认")
         self.confirm_hero.clicked.connect(self._search_pick)
-        search_row = QHBoxLayout()
+        self.search_box = QWidget()
+        search_row = QHBoxLayout(self.search_box)
+        search_row.setContentsMargins(0, 0, 0, 0)
+        search_row.setSpacing(4)
         search_row.addWidget(self.search, 1)
         search_row.addWidget(self.confirm_hero)
         self.search_feedback = QLabel("未找到英雄，请输入英雄名或从候选项选择")
@@ -1281,11 +1284,17 @@ class ControlPanel(QWidget):
         self.enemy_summary_label = QLabel("<span style='color:#94a3b8'>敌方阵容：按 Tab 自动扫或点右侧设置</span>")
         self.enemy_summary_label.setTextFormat(Qt.RichText)
         self.enemy_summary_label.setWordWrap(True)
+        self.btn_global_shield = QPushButton("🛡全局盾")
+        self.btn_global_shield.setProperty("pill", True)
+        self.btn_global_shield.setCursor(Qt.PointingHandCursor)
+        self.btn_global_shield.setToolTip("本局有全局护盾海克斯（如死亡掉蜡烛全队护盾）？点击开启后立刻优先推荐巨蛇之牙破盾")
+        self.btn_global_shield.clicked.connect(self._toggle_global_shield)
         self.btn_enemy_toggle = QPushButton("敌方设置 ▾")
         self.btn_enemy_toggle.setProperty("pill", True)
         self.btn_enemy_toggle.setCursor(Qt.PointingHandCursor)
         self.btn_enemy_toggle.clicked.connect(self._toggle_enemy_editor)
         eb_head.addWidget(self.enemy_summary_label, 1)
+        eb_head.addWidget(self.btn_global_shield, 0, Qt.AlignVCenter)
         eb_head.addWidget(self.btn_enemy_toggle, 0, Qt.AlignVCenter)
         ebl.addLayout(eb_head)
 
@@ -1384,7 +1393,7 @@ class ControlPanel(QWidget):
 
         bl.addWidget(hero_card)
         bl.addLayout(self.cands)
-        bl.addLayout(search_row)
+        bl.addWidget(self.search_box)
         bl.addWidget(self.search_feedback)
         bl.addWidget(self.mate_bar)
         bl.addWidget(self.enemy_bar)
@@ -1990,6 +1999,13 @@ class ControlPanel(QWidget):
         self._show_bg_btn()
         self.bg_btn.setVisible(shown)
 
+    def _toggle_global_shield(self) -> None:
+        if hasattr(self.engine, "toggle_global_shield_encounter"):
+            self.engine.toggle_global_shield_encounter()
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
     def _toggle_enemy_editor(self) -> None:
         show = not self.enemy_editor.isVisible()
         self.enemy_editor.setVisible(show)
@@ -2044,29 +2060,19 @@ class ControlPanel(QWidget):
         heroes = enemies.get("heroes") or []
         prof = enemies.get("profile") or {}
         opening = enemies.get("opening_analysis") or {}
+        global_shield = bool(snap.get("global_shield_encounter"))
+        if hasattr(self, "btn_global_shield"):
+            if global_shield:
+                self.btn_global_shield.setText("🛡盾:开")
+                self.btn_global_shield.setStyleSheet(
+                    "QPushButton{background:#78350f;color:#fef3c7;border:1px solid #f59e0b;border-radius:6px;padding:1px 6px;font-weight:600}"
+                )
+            else:
+                self.btn_global_shield.setText("🛡全局盾")
+                self.btn_global_shield.setStyleSheet("")
         lines: list[str] = []
 
-        # 1) 我方实时阵容（来自选人继承 / 加载页 / Tab 记分板）
-        ally_names = list(opening.get("ally_names") or ())
-        if not ally_names:
-            heroes_map = getattr(getattr(self.engine, "store", None), "heroes", None) or {}
-            ally_ids = [str(x) for x in (snap.get("allies") or ()) if x]
-            ally_names = [str((heroes_map.get(aid) or {}).get("name") or aid) for aid in ally_ids[:5]]
-        if ally_names:
-            a_names_html = "/".join(escape(n) for n in ally_names[:5])
-            a_role = opening.get("ally_role_text") or ""
-            a_role_html = f" <span style='color:#6ee7b7'>[{escape(a_role)}]</span>" if a_role else ""
-            a_adv = opening.get("ally_advantage") or []
-            a_adv_html = ""
-            if a_adv and a_adv[0].get("fed"):
-                aa = a_adv[0]
-                akda = f"({aa['kda']})" if aa.get("kda") else ""
-                a_adv_html = f" <span style='color:#4ade80'>★优势:{escape(aa['name'])}{escape(akda)}</span>"
-            lines.append(
-                f"<span style='color:#34d399'><b>我方({len(ally_names)})</b></span>：{a_names_html}{a_role_html}{a_adv_html}"
-            )
-
-        # 2) 敌方实时阵容 + 来源标注（加载页 / Tab实时 / 手动）
+        # 仅展示敌方实时阵容、标签与发育优势（去掉已知的我方阵容行，保持浮窗紧凑高信噪比）
         src_map = {"scoreboard_ocr": "Tab实时", "loading_ocr": "加载页", "manual": "手动"}
         src_lbl = src_map.get(str(enemies.get("source") or ""), "")
         if opening.get("live_updated"):
@@ -2074,7 +2080,10 @@ class ControlPanel(QWidget):
         src_html = f" <span style='color:#64748b'>[{src_lbl}]</span>" if src_lbl else ""
         if heroes:
             names = "/".join(escape(h.get("name") or str(h["hero_id"])) for h in heroes[:5])
-            tags = " ".join(f"<span style='color:#fbbf24'>[{escape(t)}]</span>" for t in (prof.get("tags") or ())[:3])
+            tag_list = list(prof.get("tags") or ())
+            if global_shield and "全局护盾" not in tag_list:
+                tag_list.insert(0, "全局护盾")
+            tags = " ".join(f"<span style='color:#fbbf24'>[{escape(t)}]</span>" for t in tag_list[:3])
             adv = (prof.get("advantage_heroes") or [])
             adv_html = ""
             if adv and adv[0].get("fed"):
@@ -2085,9 +2094,11 @@ class ControlPanel(QWidget):
                 f"<span style='color:#93c5fd'><b>敌方({len(heroes)})</b></span>：{names} {tags}{adv_html}{src_html}".strip()
             )
             if not opening.get("live_updated") and snap.get("phase") == "ingame":
-                lines.append("<span style='color:#94a3b8'>提示：按 Tab 可实时刷新双方装备与发育优势</span>")
+                lines.append("<span style='color:#94a3b8'>提示：按 Tab 可实时刷新敌方装备与发育优势</span>")
+        elif global_shield:
+            lines.append("<span style='color:#fbbf24'><b>[全局护盾]</b> 已激活破盾优先（物理/战士优先巨蛇之牙）</span>")
         else:
-            lines.append("<span style='color:#94a3b8'>敌方阵容：加载页自动识别 / 局中按 Tab 实时刷新双方，或点右侧设置</span>")
+            lines.append("<span style='color:#94a3b8'>敌方阵容：加载页自动识别 / 局中按 Tab 实时刷新敌方装备，或点右侧设置</span>")
 
         self.enemy_summary_label.setText("<br>".join(lines))
         sig = tuple(str(h["hero_id"]) for h in heroes)
@@ -2395,6 +2406,14 @@ class ControlPanel(QWidget):
             else:
                 self.hero_avatar.hide()
         self._set_candidates(snap.get("candidates") or [])
+        # 局内已识别英雄后隐藏手动输入英雄框，防止打团误触鼠标与抢焦点；未识别到英雄或选人期保留兜底
+        if hasattr(self, "search_box"):
+            hide_search = (snap.get("phase") == "ingame" and bool(hid))
+            if hide_search and not self.search_box.isHidden():
+                self.search_box.hide()
+                self.search_feedback.hide()
+            elif not hide_search and self.search_box.isHidden():
+                self.search_box.show()
 
         parts = []
         self_stats = snap.get("self_stats") or {}
@@ -2545,11 +2564,31 @@ class ControlPanel(QWidget):
                 if not self.rec_action_bar.isVisible():
                     self.rec_action_bar.show()
             self._sync_aug_pick_bar(snap)
-            rules = d.get("rule_adjustments") or []
+            rules = (rec or {}).get("rule_adjustments") or d.get("rule_adjustments") or []
             if rules and snap.get("settings", {}).get("enemy_rules", True):
-                r_names = "、".join(escape(r.get("name") or str(r.get("item_id") or "")) for r in rules[:3])
-                reason = escape(rules[0].get("rule_reason") or "按敌方阵容建议提前补抗性")
-                parts.append(f"<span style='color:#fbbf24'><b>阵容提示（规则·非统计）</b>：{reason} → <b>{r_names}</b></span>")
+                # 按各自规则分项展示，避免把重伤/魔抗装备错拼在破盾规则理由后面
+                rule_tags_cn = {
+                    "enemy_shield_heavy": "破盾",
+                    "enemy_heal_heavy": "重伤",
+                    "enemy_fed_ap": "防法核",
+                    "enemy_ap_heavy": "魔抗",
+                    "enemy_fed_ad": "防物核",
+                    "enemy_ad_heavy": "护甲",
+                    "enemy_crit_as": "抗暴",
+                    "enemy_tank_heavy": "打肉",
+                }
+                grouped: list[tuple[str, list[str]]] = []
+                g_map: dict[str, list[str]] = {}
+                for r in rules[:4]:
+                    tag = rule_tags_cn.get(str(r.get("rule_id") or ""), "针对")
+                    nm = escape(r.get("name") or str(r.get("item_id") or ""))
+                    if tag not in g_map:
+                        g_map[tag] = []
+                        grouped.append((tag, g_map[tag]))
+                    if nm and nm not in g_map[tag]:
+                        g_map[tag].append(nm)
+                seg_html = " ｜ ".join(f"{tag}→<b>{'/'.join(nms[:2])}</b>" for tag, nms in grouped[:3])
+                parts.append(f"<span style='color:#fbbf24'><b>阵容提示（规则·非统计）</b>：{seg_html}</span>")
             stat_advice = snap.get("stat_advice")
             if isinstance(stat_advice, dict):
                 cw = stat_advice.get("crit_warning")

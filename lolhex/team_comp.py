@@ -18,8 +18,42 @@ NEED_LABELS = {
     "carry": "补输出",
 }
 
+# 轻装战士/切入/刺客型战士：即便官方旧标签带 fighter 或 tank（如赵信 5、剑圣 11），也不算主承伤前排
+NON_FRONTLINE_FIGHTERS: frozenset[str] = frozenset({
+    "5",    # 赵信
+    "11",   # 易（剑圣）
+    "23",   # 泰达米尔
+    "24",   # 贾克斯
+    "39",   # 艾瑞莉娅
+    "64",   # 李青
+    "92",   # 锐雯
+    "114",  # 菲奥娜
+    "131",  # 黛安娜
+    "141",  # 凯隐
+    "157",  # 亚索
+    "164",  # 卡蜜尔
+    "200",  # 卑尔维斯
+    "233",  # 贝蕾亚
+    "234",  # 佛耶戈
+    "266",  # 亚托克斯
+    "777",  # 永恩
+    "887",  # 格温
+    "895",  # 尼菈
+})
 
-def _hero_traits(roles: list[str]) -> set[str]:
+
+def is_true_frontline(roles: list[str] | None, hero_id: str | None = None) -> bool:
+    """判断是否为真正能顶前排承伤/开团的坦克或重装（排除剑圣/赵信/亚索/永恩/凯隐等轻装战士与刺客）。"""
+    rset = set(roles or ())
+    hid = str(hero_id or "").strip()
+    if hid and hid in NON_FRONTLINE_FIGHTERS:
+        return False
+    if "assassin" in rset or "marksman" in rset or "mage" in rset:
+        return False
+    return "tank" in rset
+
+
+def _hero_traits(roles: list[str], hero_id: str | None = None) -> set[str]:
     rset = set(roles or ())
     traits: set[str] = set()
     if "marksman" in rset:
@@ -27,7 +61,7 @@ def _hero_traits(roles: list[str]) -> set[str]:
     if "mage" in rset:
         traits.add("mage")
         traits.add("ap")
-    if "tank" in rset:
+    if "tank" in rset and is_true_frontline(roles, hero_id):
         traits.add("tank")
     if "fighter" in rset:
         traits.add("fighter")
@@ -35,7 +69,7 @@ def _hero_traits(roles: list[str]) -> set[str]:
         traits.add("support")
     if "marksman" in rset or ((rset & {"assassin", "fighter"}) and "mage" not in rset):
         traits.add("ad")
-    if "tank" in rset or ("fighter" in rset and not (rset & {"marksman", "mage"})):
+    if is_true_frontline(roles, hero_id):
         traits.add("frontline")
     if rset & {"marksman", "mage"}:
         traits.add("carry")
@@ -60,7 +94,7 @@ def _pick_candidates(
             continue
         seen_p.add(hid)
         h = heroes_map[hid]
-        traits = _hero_traits(h.get("roles") or [])
+        traits = _hero_traits(h.get("roles") or [], hid)
         matched = [nd for nd in needs if nd in traits]
         if not matched:
             continue
@@ -104,7 +138,7 @@ def analyze_team_comp(
         clean_team.append({
             "hero_id": hid,
             "name": h.get("name") or hid,
-            "traits": _hero_traits(h.get("roles") or []),
+            "traits": _hero_traits(h.get("roles") or [], hid),
         })
     if len(clean_team) < 3:
         return None

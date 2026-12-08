@@ -189,6 +189,7 @@ class Engine:
             "last_offer_slots": [], # 最近一组出现过的三选一海克斯 ID（供浮窗快捷校正/补录）
             "skipped_items": [],   # 本局玩家在浮窗手动「跳过」的装备 ID 列表（新开局自动清空）
             "shop_recommend_paused": False,  # 本局玩家手动点击「取消推荐」时暂停商店打框（新开局自动恢复）
+            "global_shield_encounter": False,  # 本局存在全局护盾奇遇/海克斯（如死亡蜡烛全队护盾）时手动一键激活破盾优先
             "live_stats": None,    # 本机 127.0.0.1:2999 纯只读实时面板属性/暴击/金币/已购装备
             "stat_advice": None,   # 基于实时面板计算的 750g 属性锻造优先级与暴击溢出预警
             "build_feedback_events": [],  # 本地脱敏出装反馈事件缓冲（供后续 opt-in 上报优化统计）
@@ -1754,6 +1755,15 @@ class Engine:
             cur.append(aid)
         return self.set_picked_augments(cur)
 
+    def toggle_global_shield_encounter(self, on: bool | None = None) -> bool:
+        """切换本局「全局护盾奇遇/海克斯（如死亡蜡烛护盾）」状态，开启后立刻触发破盾巨蛇之牙高优推荐。"""
+        with self._lock:
+            new_val = (not bool(self.state.get("global_shield_encounter"))) if on is None else bool(on)
+            self.state["global_shield_encounter"] = new_val
+            self._shop_memo = None
+            self._panel_cache = (None, None)
+            return new_val
+
     def toggle_picked_augment(self, augment_id: str) -> list[str]:
         """在浮窗快捷条中勾选/取消勾选某个本局已选海克斯，并立即重算联动出装与实时属性建议。"""
         aid = str(augment_id or "").strip()
@@ -1812,14 +1822,17 @@ class Engine:
             excluded = owned | skipped
             hero_obj = (self.store.heroes or {}).get(hid) or {}
             enemy_rules_on = getattr(self.settings, "enemy_rules", True)
+            global_shield = bool(self.state.get("global_shield_encounter"))
             rules = (
                 item_rules.recommend_rule_items(
                     stats,
                     enemy_obj,
                     hero_roles=hero_obj.get("roles") or [],
+                    hero_id=hid,
                     owned_items=excluded,
+                    global_shield=global_shield,
                 )
-                if enemy_rules_on and enemy_obj
+                if enemy_rules_on and (enemy_obj or global_shield)
                 else []
             )
             counter_tips = (
@@ -1932,6 +1945,31 @@ class Engine:
                         "badge_label": syn.get("badge_label"),
                         "rule_reason": syn.get("rule_reason"),
                         "disclaimer": syn.get("disclaimer"),
+                        "crit_overflow": False,
+                        "crit_warning": None,
+                    })
+            # 专精针对装（如 6695 巨蛇之牙 / 6609 链锯剑 / 3033 凡性 / 3165 鬼书 / 3075 反甲）若不在英雄常规池里，同样注入以供商店高亮
+            for r_it in rules:
+                riid = str(r_it["item_id"])
+                if riid not in seen_out and riid not in owned and riid not in skipped:
+                    seen_out.add(riid)
+                    items_out.append({
+                        "item_id": riid,
+                        "name": r_it.get("name") or riid,
+                        "icon": r_it.get("icon"),
+                        "category": "complete_equipment",
+                        "order": None,
+                        "win": r_it.get("base_win"),
+                        "pick": r_it.get("base_pick"),
+                        "games": r_it.get("base_games"),
+                        "low_sample": False,
+                        "owned": False,
+                        "skipped": False,
+                        "source": "rule",
+                        "rule_id": r_it.get("rule_id"),
+                        "badge_label": r_it.get("badge_label"),
+                        "rule_reason": r_it.get("rule_reason"),
+                        "disclaimer": r_it.get("disclaimer"),
                         "crit_overflow": False,
                         "crit_warning": None,
                     })
@@ -2539,6 +2577,7 @@ class Engine:
                               inventory=empty_inventory_state(),
                               shop=None, picked_augments=[], last_offer_slots=[], skipped_items=[],
                               shop_recommend_paused=False,
+                              global_shield_encounter=False,
                               live_stats=None, stat_advice=None)
 
     def _live_reader(self) -> live_client.LiveClientReader:

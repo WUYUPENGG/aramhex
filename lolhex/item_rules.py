@@ -73,18 +73,26 @@ def _items_damage_bias(item_ids: list[str], item_meta: dict) -> str | None:
     return None
 
 
-def _role_buckets(hero_roles: list[str] | None) -> list[str]:
-    """将英雄官方 roles 映射到 item_knowledge.json 的出装分桶（优先级有序）。"""
+def _role_buckets(hero_roles: list[str] | None, hero_id: str | None = None) -> list[str]:
+    """将英雄官方 roles 映射到 item_knowledge.json 的出装分桶（严格匹配英雄属性，区分法系刺客与物理刺客、轻装战士与纯坦克）。"""
+    from .team_comp import is_true_frontline
+
     rset = set(hero_roles or ())
     out: list[str] = []
-    if "tank" in rset:
+    if is_true_frontline(hero_roles, hero_id):
         out.append("tank")
-    if "fighter" in rset:
-        out.append("fighter")
-    if rset & {"marksman", "assassin"} or ("fighter" in rset and "mage" not in rset):
-        out.append("ad")
-    if "mage" in rset or ("support" in rset and not (rset & {"marksman", "assassin", "fighter"})):
+    if "mage" in rset and "marksman" not in rset:
         out.append("ap")
+    if "fighter" in rset and "marksman" not in rset and "mage" not in rset:
+        out.append("fighter")
+    if "marksman" in rset or ((rset & {"assassin", "fighter"}) and "mage" not in rset):
+        out.append("ad")
+    if ("support" in rset and not (rset & {"marksman", "assassin", "fighter"})) and "ap" not in out:
+        out.append("ap")
+    if "mage" in rset and "ap" not in out:
+        out.append("ap")
+    if "fighter" in rset and "fighter" not in out:
+        out.append("fighter")
     if "support" in rset:
         out.append("support")
     return out or ["ad", "ap", "fighter", "tank"]
@@ -124,6 +132,20 @@ def _trap_item_ids(knowledge: dict | None) -> set[str]:
     return out
 
 
+# 单个即构成巨量回血威胁的核心英雄（大乱斗中只要敌方有其中任意 1 个，即值得开局提醒对应重伤）
+SOLO_HIGH_HEAL_ENEMIES: frozenset[str] = frozenset({
+    "16",   # 索拉卡
+    "36",   # 蒙多医生
+    "8",    # 弗拉基米尔
+    "266",  # 亚托克斯（剑魔）
+    "50",   # 斯维因
+    "517",  # 塞拉斯
+    "19",   # 沃里克
+    "233",  # 贝蕾亚
+    "154",  # 扎克
+})
+
+
 def _detect_enemy_scenarios(
     heroes: list[dict],
     knowledge: dict | None,
@@ -133,6 +155,7 @@ def _detect_enemy_scenarios(
     tank_w: int,
     fed_ad: list[dict],
     fed_ap: list[dict],
+    global_shield: bool = False,
 ) -> tuple[list[dict], list[str], list[str], list[dict]]:
     """结合 item_knowledge.json 识别敌方开局/局中触发的针对场景与局中优势英雄。"""
     scenarios_cfg = _scenario_triggers_from_knowledge(knowledge)
@@ -183,10 +206,12 @@ def _detect_enemy_scenarios(
         fed = bool(h.get("fed"))
         hero_scenarios: list[str] = []
 
-        if hid in heal_enemy_set or (items & heal_item_set) or (augs & heal_aug_set):
-            heal_heroes.append(name)
+        # 特殊 AP 巨量回血出装变体（如 AP 赵信 5、AP 沃利贝尔 106）在出 AP 装时回复量极高，直接纳入高回复触发
+        ap_heal_variant = hid in ("5", "106") and h.get("item_bias") == "ap"
+        if hid in heal_enemy_set or ap_heal_variant or (items & heal_item_set) or (augs & heal_aug_set):
+            heal_heroes.append(f"AP{name}" if ap_heal_variant else name)
             hero_scenarios.append("anti_heal")
-            if (items & heal_item_set) or (augs & heal_aug_set) or (fed and hid in heal_enemy_set):
+            if ap_heal_variant or hid in SOLO_HIGH_HEAL_ENEMIES or (items & heal_item_set) or (augs & heal_aug_set) or (fed and hid in heal_enemy_set):
                 heal_mid_hit = True
         if hid in shield_enemy_set or (items & shield_item_set) or (augs & shield_aug_set):
             shield_heroes.append(name)
@@ -244,6 +269,9 @@ def _detect_enemy_scenarios(
             "avoid_early_complete": sorted(_extract_ids(cfg.get("avoid_early_complete"), "item_id", "id")),
         })
 
+    if global_shield:
+        shield_heroes.insert(0, "全局护盾海克斯")
+        shield_mid_hit = True
     if len(heal_heroes) >= 2 or heal_mid_hit:
         _add_scenario("anti_heal", heal_heroes, "midgame" if heal_mid_hit else "opening")
     if len(shield_heroes) >= 2 or shield_mid_hit:
@@ -272,6 +300,7 @@ def enemy_profile(
     slot_entries: list[dict] | None = None,
     confirmed: bool = True,
     knowledge: dict | None = None,
+    global_shield: bool = False,
 ) -> dict | None:
     """将最多 5 个敌方英雄整理为定位画像与伤害/坦度占比；结合知识库与记分板叠加开局/局中针对场景。"""
     if not enemy_ids and not slot_entries:
@@ -348,6 +377,8 @@ def enemy_profile(
     fed_ap: list[dict] = []
     fed_ad: list[dict] = []
 
+    from .team_comp import is_true_frontline
+
     for h in heroes:
         rset = set(h["roles"])
         for r in rset:
@@ -356,7 +387,7 @@ def enemy_profile(
         bias = h.get("item_bias")
         is_ap = (bias == "ap") or (bias is None and "mage" in rset)
         is_ad = (bias == "ad") or (bias is None and (bool(rset & {"marksman", "assassin"}) or ("fighter" in rset and "mage" not in rset)))
-        is_tank = (bias == "tank") or ("tank" in rset)
+        is_tank = (bias == "tank") or is_true_frontline(h["roles"], h["hero_id"])
         if is_ap:
             ap_heroes.append(h["name"])
         if is_ad:
@@ -392,6 +423,7 @@ def enemy_profile(
         tank_w=tank_w,
         fed_ad=fed_ad,
         fed_ap=fed_ap,
+        global_shield=global_shield,
     )
     heal_w = len(heal_heroes)
     shield_w = len(shield_heroes)
@@ -595,18 +627,20 @@ def _scenario_preferred_items(
     knowledge: dict | None,
     scenario_id: str,
     hero_roles: list[str] | None,
+    hero_id: str | None = None,
 ) -> tuple[list[str], list[dict]]:
     """从出装知识库读取某针对场景在当前英雄定位下的优先成装 ID 与 800g 小件建议。"""
     sc = _scenario_triggers_from_knowledge(knowledge).get(scenario_id)
     if not isinstance(sc, dict):
         return [], []
     by_role = sc.get("items_by_role") or {}
-    buckets = _role_buckets(hero_roles)
+    buckets = _role_buckets(hero_roles, hero_id)
     preferred_complete: list[str] = []
     component_tips: list[dict] = []
     seen_c: set[str] = set()
     seen_comp: set[str] = set()
     for b in buckets:
+        bucket_had_complete = False
         for entry in by_role.get(b) or ():
             if not isinstance(entry, dict) or not entry.get("item_id"):
                 continue
@@ -623,9 +657,13 @@ def _scenario_preferred_items(
                         "scenario_id": scenario_id,
                     })
             else:
+                bucket_had_complete = True
                 if iid not in seen_c:
                     seen_c.add(iid)
                     preferred_complete.append(iid)
+        # 专精反制场景（重伤/破盾）一旦命中主定位分桶（如战士→链锯剑，射手→凡性），不混入次分桶成装
+        if bucket_had_complete and scenario_id in ("anti_heal", "anti_shield"):
+            break
     return preferred_complete, component_tips
 
 
@@ -796,7 +834,7 @@ def recommend_augment_synergy_items(
             if len(out) >= limit:
                 return out
 
-    # 2) 流派联动海克斯：从英雄自身常出成装池中匹配对应流派提权装备
+    # 2) 流派联动海克斯：从英雄自身常出成装池中匹配对应流派提示（默认不劫持主推荐顺位，避免覆盖常规核心或针对装）
     for syn_id, cfg in syn_cfg.items():
         if not isinstance(cfg, dict):
             continue
@@ -817,7 +855,7 @@ def recommend_augment_synergy_items(
                 "disclaimer": RULE_DISCLAIMER,
                 "rule_id": f"augment_synergy_{syn_id}",
                 "rule_reason": f"{cfg.get('label') or syn_id}：{cfg.get('note') or '与已选海克斯高联动'}",
-                "priority_override": True,
+                "priority_override": bool(cfg.get("priority_override", False)),
                 "base_pick": it.get("pick"),
                 "base_win": it.get("win"),
                 "base_games": it.get("games"),
@@ -833,20 +871,24 @@ def recommend_rule_items(
     enemies: dict | None,
     *,
     hero_roles: list[str] | None = None,
+    hero_id: str | None = None,
     owned_items: set[str] | None = None,
     knowledge: dict | None = None,
+    global_shield: bool = False,
     limit: int = 3,
 ) -> list[dict]:
-    """根据敌方阵容画像与独立出装知识库，在英雄自身常出成装中筛出针对性规则建议（仅消费已确认敌方集合）。"""
-    if not shop_stats or not enemies:
+    """根据敌方阵容画像与独立出装知识库，按英雄自身定位筛出针对性规则建议（仅消费已确认敌方集合）。"""
+    if not shop_stats or (not enemies and not global_shield):
         return []
-    if enemies.get("confirmed") is False:
+    if enemies and enemies.get("confirmed") is False and not global_shield:
         return []
     kb = knowledge if isinstance(knowledge, dict) else load_item_knowledge()
     trap_ids = _trap_item_ids(kb)
-    prof = enemies.get("profile") or {}
+    prof = (enemies or {}).get("profile") or {}
     items = shop_stats.get("items") or []
+    all_by_id = {str(it["item_id"]): it for it in items if it.get("item_id")}
     owned = {str(x) for x in (owned_items or ())}
+    eff_hid = hero_id or str(shop_stats.get("hero_id") or "")
     bias = _hero_damage_bias(hero_roles or [])
 
     # (rule_id, scenario_id, target_types, reason)
@@ -881,14 +923,17 @@ def recommend_rule_items(
             ("Armor",),
             f"敌方暴击/攻速核心（{names}）成型，建议优先冰心/兰顿/死舞限制输出",
         ))
-    if "anti_shield" in triggered:
-        names = "、".join((triggered["anti_shield"].get("heroes") or [])[:3])
+    if "anti_shield" in triggered or global_shield:
+        sh_heroes = list((triggered.get("anti_shield") or {}).get("heroes") or ())
+        if global_shield and "全局护盾海克斯" not in sh_heroes:
+            sh_heroes.insert(0, "全局护盾海克斯")
+        names = "、".join(sh_heroes[:3]) or "厚护盾"
         shield_types = ("ArmorPenetration", "Damage") if bias == "ad" else ("MagicPenetration", "SpellDamage")
         rules.append((
             "enemy_shield_heavy",
             "anti_shield",
             shield_types,
-            f"敌方护盾偏厚（{names}），建议优先破盾/穿透装（物理位首选巨蛇之牙）",
+            f"敌方护盾偏厚（{names}），建议优先破盾/穿透装（物理/战士位首选巨蛇之牙）",
         ))
     if "anti_heal" in triggered:
         names = "、".join((triggered["anti_heal"].get("heroes") or [])[:3])
@@ -945,11 +990,12 @@ def recommend_rule_items(
     picked: list[dict] = []
     seen_ids: set[str] = set()
     for rule_id, scenario_id, target_types, reason in rules:
-        pref_ids, comp_tips = _scenario_preferred_items(kb, scenario_id, hero_roles) if scenario_id else ([], [])
+        pref_ids, comp_tips = _scenario_preferred_items(kb, scenario_id, hero_roles, eff_hid) if scenario_id else ([], [])
         pref_rank = {iid: idx for idx, iid in enumerate(pref_ids)}
         avoid_set = set((triggered.get(scenario_id or "") or {}).get("avoid_early_complete") or ()) | trap_ids
 
-        # 对知识库明确指定的专精反制场景（如破盾巨蛇之牙、重伤凡性/反甲），只匹配知识库白名单成装或严格命中属性且非陷阱装
+        # 对知识库明确指定的专精反制场景（破盾巨蛇之牙、四定位属性重伤成装），严格匹配对应定位白名单；
+        # 即使该英雄常规选取率低于 MIN_PICK，也确保对应定位专属针对装能正常推荐，避免漏推巨蛇之牙或战士链锯剑
         strict_kb_only = rule_id in ("enemy_shield_heavy", "enemy_heal_heavy")
         matches: list[dict] = []
         for it in eligible:
@@ -957,16 +1003,45 @@ def recommend_rule_items(
             if iid in seen_ids:
                 continue
             if strict_kb_only:
-                if iid in pref_rank and iid not in avoid_set:
+                if iid in pref_rank:
                     matches.append(it)
             else:
                 if any(t in (it.get("types") or []) for t in target_types):
                     matches.append(it)
 
+        if strict_kb_only and not matches and pref_ids:
+            sc_cfg = _scenario_triggers_from_knowledge(kb).get(scenario_id or "") or {}
+            by_role_cfg = sc_cfg.get("items_by_role") or {}
+            kb_item_meta: dict[str, dict] = {}
+            for entries in by_role_cfg.values():
+                for e in entries or ():
+                    if isinstance(e, dict) and e.get("item_id"):
+                        kb_item_meta[str(e["item_id"])] = e
+            for pid in pref_ids:
+                if pid in owned or pid in seen_ids or pid in NON_SHOP_ITEMS:
+                    continue
+                base_it = all_by_id.get(pid)
+                if base_it is not None:
+                    matches.append(base_it)
+                else:
+                    km = kb_item_meta.get(pid) or {}
+                    matches.append({
+                        "item_id": pid,
+                        "name": km.get("name") or pid,
+                        "icon": km.get("icon"),
+                        "category": "complete_equipment",
+                        "types": list(target_types),
+                        "pick": None,
+                        "win": None,
+                        "games": None,
+                        "low_sample": False,
+                    })
+                break
+
         # 排序：非陷阱装优先 → 知识库推荐针对装优先 → 该英雄自身胜率 → 持有率
         matches.sort(
             key=lambda x: (
-                1 if str(x["item_id"]) in avoid_set else 0,
+                0 if strict_kb_only else (1 if str(x["item_id"]) in avoid_set else 0),
                 0 if str(x["item_id"]) in pref_rank else 1,
                 pref_rank.get(str(x["item_id"]), 99),
                 -(x.get("win") or 0.0),
@@ -981,7 +1056,9 @@ def recommend_rule_items(
                 p_txt = f"{c0['price']}g " if c0.get("price") else ""
                 comp_tip_text = f"前中期先买 {p_txt}{c0['name']}（{c0.get('note') or '性价比最高'}）"
 
-        for it in matches[:2]:
+        # 专精反制场景（破盾/重伤）每条只取该定位最匹配 1 件，避免一次塞多件混杂
+        per_rule_cap = 1 if strict_kb_only else 2
+        for it in matches[:per_rule_cap]:
             iid = str(it["item_id"])
             seen_ids.add(iid)
             matched_types = [t for t in (it.get("types") or []) if t in target_types]
