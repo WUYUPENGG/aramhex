@@ -1,0 +1,255 @@
+{
+ "augments": {
+  "3039": {
+   "badge": "26.23 增强",
+   "direction": "buff",
+   "direction_cn": "增强",
+   "id": "3039",
+   "lines": [
+    "冷却时间：90秒 ⇒ 50秒"
+   ],
+   "name": "拯救",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "冷却时间 90秒⇒50秒"
+  },
+  "3048": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "3048",
+   "lines": [
+    "基础攻击力百分比：50 - 100% ⇒ 60%"
+   ],
+   "name": "弹跳蜜蜂",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "基础攻击力百分比 50-100%⇒60%"
+  },
+  "3078": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "3078",
+   "lines": [
+    "伤害：50 - 200 + 50%攻击力 + 30%法术强度 ⇒ 50 - 175 + 40%攻击力 + 25%法术强度"
+   ],
+   "name": "鼓声暴起 低音轰鸣",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "伤害 50-200⇒50-175"
+  },
+  "3262": {
+   "badge": "26.23 新增",
+   "direction": "new",
+   "direction_cn": "新增",
+   "id": "3262",
+   "lines": [
+    "每几秒，自动施放来自你身体的一团粘液，对附近的敌人们造成魔法伤害。如果你命中了一个英雄，则会分泌出一个液团，在你走上去时治疗你。"
+   ],
+   "name": "史莱姆时间",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "每几秒，自动施放来自你身体的一团粘液，对附近的敌人们造成魔法伤害。如果…"
+  },
+  "3263": {
+   "badge": "26.23 新增",
+   "direction": "new",
+   "direction_cn": "新增",
+   "id": "3263",
+   "lines": [
+    "获得额外护甲、魔法抗性和韧性。当你低于40%最大生命值时，该加成会提升。"
+   ],
+   "name": "超坚定风采",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "获得额外护甲、魔法抗性和韧性。当你低于40%最大生命值时，该加成会提升。"
+  },
+  "3264": {
+   "badge": "26.23 新增",
+   "direction": "new",
+   "direction_cn": "新增",
+   "id": "3264",
+   "lines": [
+    "获得20魔法抗性，然后额外魔法抗性提高25%。"
+   ],
+   "name": "秘术卫士",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "获得20魔法抗性，然后额外魔法抗性提高25%。"
+  },
+  "3265": {
+   "badge": "26.23 新增",
+   "direction": "new",
+   "direction_cn": "新增",
+   "id": "3265",
+   "lines": [
+    "获得20护甲，然后额外护甲提高25%。"
+   ],
+   "name": "坚不可破",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "获得20护甲，然后额外护甲提高25%。"
+  }
+ },
+ "doc_id": "37102797",
+ "fetched_at": 0,
+ "heroes": {
+  "115": {
+   "badge": "26.23 增强",
+   "direction": "buff",
+   "direction_cn": "增强",
+   "id": "115",
+   "lines": [
+    "承受伤害：120% ⇒ 110%"
+   ],
+   "name": "吉格斯",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "承受伤害 120%⇒110%"
+  },
+  "15": {
+   "badge": "26.23 增强",
+   "direction": "buff",
+   "direction_cn": "增强",
+   "id": "15",
+   "lines": [
+    "造成伤害：93% ⇒ 95%",
+    "承受伤害：105% ⇒ 100%"
+   ],
+   "name": "希维尔",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "造成伤害 93%⇒95% · 承受伤害 105%⇒100%"
+  },
+  "157": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "157",
+   "lines": [
+    "总攻击速度提升：2.5% ⇒ 0%"
+   ],
+   "name": "亚索",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "总攻击速度提升 2.5%⇒0%"
+  },
+  "24": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "24",
+   "lines": [
+    "承受伤害：97% ⇒ 100%",
+    "造成伤害：105% ⇒ 100%"
+   ],
+   "name": "贾克斯",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "承受伤害 97%⇒100% · 造成伤害 105%⇒100%"
+  },
+  "245": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "245",
+   "lines": [
+    "韧性：20% ⇒ 10%"
+   ],
+   "name": "艾克",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "韧性 20%⇒10%"
+  },
+  "63": {
+   "badge": "26.23 增强",
+   "direction": "buff",
+   "direction_cn": "增强",
+   "id": "63",
+   "lines": [
+    "承受伤害：110% ⇒ 105%"
+   ],
+   "name": "布兰德",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "承受伤害 110%⇒105%"
+  },
+  "777": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "777",
+   "lines": [
+    "承受伤害：97% ⇒ 100%",
+    "造成伤害：105% ⇒ 100%"
+   ],
+   "name": "永恩",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "承受伤害 97%⇒100% · 造成伤害 105%⇒100%"
+  },
+  "887": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "887",
+   "lines": [
+    "承受伤害：100% ⇒ 105%"
+   ],
+   "name": "格温",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "承受伤害 100%⇒105%"
+  },
+  "904": {
+   "badge": "26.23 削弱",
+   "direction": "nerf",
+   "direction_cn": "削弱",
+   "id": "904",
+   "lines": [
+    "承受伤害：100% ⇒ 105%"
+   ],
+   "name": "亚恒",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "承受伤害 100%⇒105%"
+  },
+  "99": {
+   "badge": "26.23 增强",
+   "direction": "buff",
+   "direction_cn": "增强",
+   "id": "99",
+   "lines": [
+    "护盾修正：80% ⇒ 100%"
+   ],
+   "name": "拉克丝",
+   "patch": "26.23",
+   "published_at": "2026-11-18 18:51:30",
+   "scope": "aram_hex",
+   "short": "护盾修正 80%⇒100%"
+  }
+ },
+ "patch": "26.23",
+ "published_at": "2026-11-18 18:51:30",
+ "schema_version": 1,
+ "scope": "aram_hex",
+ "title": "26.23版本更新公告",
+ "url": "https://lol.qq.com/gicp/news/410/37102797.html"
+}

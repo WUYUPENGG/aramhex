@@ -210,6 +210,11 @@ class MainWindow(QMainWindow):
         self.btn_theme.setToolTip("在浅色（暖瓷白）与深色（墨石黑）之间切换")
         self.btn_theme.clicked.connect(self._toggle_theme)
         head.addWidget(self.btn_theme)
+        self.btn_tour = theme.mark(QPushButton("使用教程"), ghost=True)
+        self.btn_tour.setToolTip("打开 6 步交互式新手引导，依次了解每一块功能页面")
+        self.btn_tour.setCursor(Qt.PointingHandCursor)
+        self.btn_tour.clicked.connect(self.start_onboarding_tour)
+        head.addWidget(self.btn_tour)
         self.btn_dash = theme.mark(QPushButton("帮助"), ghost=True)
         self.btn_dash.clicked.connect(lambda: webbrowser.open(cloud.help_page()))
         head.addWidget(self.btn_dash)
@@ -239,6 +244,8 @@ class MainWindow(QMainWindow):
         self._update_timer.start(self._check_interval_ms())
         # 提示和弹窗都不在对局中出现（会抢游戏的焦点）：对局中先攒着，回到游戏外再出
         self._deferred_cloud: dict | None = None
+        self._deferred_tour: bool = False
+        self._tour_dialog = None
         self._popup_open = False  # 有提醒类弹窗开着（不叠第二个）
         self._deferred_toast: str | None = None
         self._shown_note = None
@@ -885,6 +892,37 @@ class MainWindow(QMainWindow):
         if tray:
             tray.showMessage("海斗帮手", text, app_icon(), 6000)
 
+    def start_onboarding_tour(self, *, defer_if_busy: bool = False) -> None:
+        """启动 6 步交互式新手引导；若正在对局中且允许推迟，则等回到游戏外再自动弹出。"""
+        if defer_if_busy and (self._busy() or self._modal_open()):
+            self._deferred_tour = True
+            return
+        self._deferred_tour = False
+        if self._tour_dialog is not None:
+            try:
+                if self._tour_dialog.isVisible():
+                    self._tour_dialog.raise_()
+                    self._tour_dialog.activateWindow()
+                    return
+            except RuntimeError:
+                self._tour_dialog = None
+        from .onboarding import OnboardingTourDialog
+
+        dlg = OnboardingTourDialog(self, parent=self)
+
+        def _on_done(_completed: bool) -> None:
+            self._tour_dialog = None
+            s = self.engine.settings
+            if not s.seen_welcome:
+                s.seen_welcome = True
+                self._write_settings()
+
+        dlg.tour_finished.connect(_on_done)
+        self._tour_dialog = dlg
+        dlg.show()
+        dlg.position_beside_main()
+        dlg.raise_()
+
     def _notify_tick(self):
         """游戏外才出：攒下的公告/新版本提示、数据已更新的提示、关了自动更新时的「是否更新」。
         弹窗还要避开选英雄；已经有弹窗开着时不再叠一个（计时器在弹窗打开期间也会跑）。"""
@@ -893,6 +931,8 @@ class MainWindow(QMainWindow):
         if self._deferred_cloud is not None and not self._busy():
             cfg, self._deferred_cloud = self._deferred_cloud, None
             self._apply_cloud(cfg)
+        if getattr(self, "_deferred_tour", False) and not self._busy() and not self._modal_open():
+            self.start_onboarding_tour(defer_if_busy=False)
         if self._deferred_toast:
             text, self._deferred_toast = self._deferred_toast, None
             self._toast(text)
@@ -1538,7 +1578,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, "builds_board"):
             self.builds_board.refresh_from(snap, d)
         if hasattr(self, "augments_board"):
-            self.augments_board.set_data(h["name"] if h else "", (d or {}).get("augments") or [], show_win, icons=self.engine.icons)
+            p_meta = (d or {}).get("patch_notes_meta") or snap.get("patch_notes_meta")
+            self.augments_board.set_data(
+                h["name"] if h else "",
+                (d or {}).get("augments") or [],
+                show_win,
+                icons=self.engine.icons,
+                patch_meta=p_meta,
+            )
         if hasattr(self, "ranking_board") and self.tabs.currentIndex() == 3:
             self.ranking_board.refresh_from(snap)
         self._render_offer(snap.get("evaluation"), show_win,
@@ -1668,6 +1715,15 @@ class MainWindow(QMainWindow):
                     warn = "⚠ 样本太少" if r.get("thin") == "too_few" else "样本偏少"
                     s += f" · <span style='color:{theme.BAD}'>{warn}</span>"
                 lines.append(s)
+            pc = r.get("patch_change")
+            if isinstance(pc, dict) and pc.get("badge"):
+                p_dir = str(pc.get("direction") or "adjust")
+                p_col = {"nerf": theme.BAD, "buff": theme.GOOD, "new": theme.PRISM}.get(p_dir, theme.WARN)
+                p_ico = {"nerf": "⚠", "buff": "▲", "new": "✦"}.get(p_dir, "◆")
+                p_short = escape(str(pc.get("short") or ""))
+                p_lag = "（数据同步有延迟）" if pc.get("stats_lag") else ""
+                detail = f"：{p_short}" if p_short and p_dir != "new" else ""
+                lines.append(f"<span style='color:{p_col}'><b>{p_ico} {escape(str(pc['badge']))}</b>{detail}{p_lag}</span>")
             lab.setText("<br>".join(lines))
 
     # ---------- 窗口行为 ----------

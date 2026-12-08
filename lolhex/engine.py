@@ -269,6 +269,12 @@ class Engine:
         }
         s["hero"] = self.store.heroes.get(s["hero_id"] or "")
         s["candidates"] = [self.store.heroes.get(h, {"id": h}) for h in s["hero_candidates"]]
+        s["hero_patch_note"] = (
+            self.store.hero_patch_note(s["hero_id"])
+            if s.get("hero_id") and hasattr(self.store, "hero_patch_note")
+            else None
+        )
+        s["patch_notes_meta"] = self.store.patch_notes_meta() if hasattr(self.store, "patch_notes_meta") else {}
         return s
 
     def add_shop_listener(self, fn) -> None:
@@ -2070,11 +2076,14 @@ class Engine:
                 tuple(self.state.get("allies") or ()),
                 enemy_rules_on,
             )
+            patch_meta = self.store.patch_notes_meta() if hasattr(self.store, "patch_notes_meta") else {}
+            patch_key = (patch_meta.get("patch"), patch_meta.get("published_at"), patch_meta.get("stats_lag"))
             if (self._panel_cache[0] == hid and self._panel_cache[1]
                     and getattr(self, "_panel_snapshot", None) is snapshot
                     and getattr(self, "_panel_dataset", None) is dataset
                     and getattr(self, "_panel_rarity_rules", None) == rarity_rules
-                    and getattr(self, "_panel_enemy_key", None) == enemy_key):
+                    and getattr(self, "_panel_enemy_key", None) == enemy_key
+                    and getattr(self, "_panel_patch_key", None) == patch_key):
                 return self._panel_cache[1]
             p = hero_panel(
                 self.store,
@@ -2089,6 +2098,7 @@ class Engine:
             self._panel_dataset = dataset
             self._panel_rarity_rules = rarity_rules
             self._panel_enemy_key = enemy_key
+            self._panel_patch_key = patch_key
         return p
 
     # ---------- 数据 ----------
@@ -2099,6 +2109,8 @@ class Engine:
             self._data_wake.clear()
             try:
                 self.store.refresh()
+                if getattr(self.store, "official", None) is not None and getattr(self.settings, "check_data_updates", True):
+                    self.store.refresh_patch_notes()
                 self._load_icons()
                 self._panel_cache = (None, None)
                 self._reevaluate()

@@ -229,6 +229,10 @@ def evaluate(
             meta = {**meta, "name": chinese_augment_name(aid) or aid}
         r.update(name=display_name(aid, meta.get("name", aid)), rarity=meta.get("rarity"), icon=meta.get("icon"),
                  desc=meta.get("desc", ""))
+        if hasattr(store, "augment_patch_note"):
+            pnote = store.augment_patch_note(aid, name=str(meta.get("name") or ""))
+            if pnote:
+                r["patch_change"] = pnote
         if aid == WEAPON_OF_DESTINY and hero_id and hasattr(store, "augment_items"):
             hint = store.augment_items(hero_id, aid)
             if hint:

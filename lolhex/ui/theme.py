@@ -209,6 +209,8 @@ QMainWindow#main QPushButton[nav="true"][active="true"] {
     background: %(ACCENT_BG)s; color: %(ACCENT)s; font-weight: 600; border: none; }
 QMainWindow#main QPushButton[nav="true"][active="true"]:hover {
     background: %(ACCENT_BG)s; color: %(ACCENT)s; border: none; }
+QMainWindow#main [tourHighlight="true"] {
+    border: 2px solid %(ACCENT)s; background: %(ACCENT_BG)s; }
 
 QMainWindow#main QPushButton, QDialog QPushButton {
     background: %(CARD)s; color: %(TEXT)s; border: 1px solid %(FIELD)s; border-radius: 8px; padding: 4px 14px; min-height: 18px; }

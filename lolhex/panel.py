@@ -60,12 +60,14 @@ def hero_panel(
             d = (blend.get(a["id"]) or {}).get("delta")
         elif x.get("win") is not None and x.get("games") and ag.get("sample_win") is not None:
             d = recommend.smoothed_delta(x["win"], x["games"], ag["sample_win"], k)
+        pnote = store.augment_patch_note(a["id"], name=str(meta.get("name") or "")) if hasattr(store, "augment_patch_note") else None
         augs.append({**a, "name": meta.get("name", a["id"]), "icon": meta.get("icon"),
                      "desc": meta.get("desc"), "win": x.get("win"), "games": x.get("games"),
                      "source": ("pbe" if a["id"] in provisional else "public") if x else None,
                      "delta": None if d is None else round(d, 2),
                      "sample": recommend.sample_level(((blend or {}).get(a["id"]) or {}).get("games_all")
-                                                      or x.get("games"))})
+                                                      or x.get("games")),
+                     "patch_change": pnote})
 
     items = store.items
 
@@ -147,4 +149,6 @@ def hero_panel(
         "counter_tips": counter_tips,
         "opening_analysis": opening_analysis,
         "augment_item_hints": augment_item_hints,
+        "hero_patch_note": store.hero_patch_note(hid) if hasattr(store, "hero_patch_note") else None,
+        "patch_notes_meta": store.patch_notes_meta() if hasattr(store, "patch_notes_meta") else {},
     }

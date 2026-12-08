@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import http, tencent
+from . import http, patch_notes, tencent
 from ..config import atomic_write_text
 
 log = logging.getLogger(__name__)
@@ -105,6 +105,7 @@ class DataStore:
         self.ranks: dict = {}
         self._heroes: dict[str, dict] = {}
         self.last_error: str | None = None
+        self.patch_notes = patch_notes.PatchNotesStore(self.root / "patch_notes.json")
         self.official = None
         if managed:
             from .official import ManagedOfficial
@@ -154,6 +155,30 @@ class DataStore:
             except Exception as e:  # 网络失败：继续用旧缓存
                 log.warning("刷新官方资料失败：%s", e)
                 self.last_error = f"官方资料：{e}"
+        self.refresh_patch_notes(force=force)
+
+    def refresh_patch_notes(self, force: bool = False) -> bool:
+        """后台静默拉取国服最新海克斯大乱斗版本公告（失败不影响既有数据与缓存）。"""
+        pn = getattr(self, "patch_notes", None)
+        if pn is None:
+            return False
+        try:
+            return bool(pn.refresh(self.heroes, self.augments, force=force))
+        except Exception as e:
+            log.debug("刷新海克斯大乱斗版本公告失败：%s", e)
+            return False
+
+    def patch_notes_meta(self) -> dict:
+        pn = getattr(self, "patch_notes", None)
+        return pn.meta(self.status()) if pn is not None else {}
+
+    def hero_patch_note(self, hero_id: str | None) -> dict | None:
+        pn = getattr(self, "patch_notes", None)
+        return pn.hero_note(hero_id, self.status()) if pn is not None else None
+
+    def augment_patch_note(self, augment_id: str | None, *, name: str = "") -> dict | None:
+        pn = getattr(self, "patch_notes", None)
+        return pn.augment_note(augment_id, self.status(), name=name) if pn is not None else None
 
     def _refresh_static(self) -> None:
         heroes = tencent.parse_hero_list(tencent.fetch_hero_list())

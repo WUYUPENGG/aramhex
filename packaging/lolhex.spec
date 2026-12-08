@@ -23,6 +23,7 @@ datas += [("../lolhex/data/hero_bundled.json", "lolhex/data")]  # 单英雄官�
 datas += [("../lolhex/data/item_icons.json", "lolhex/data")]  # 装备、召唤师技能图标兜底（同上）
 datas += [("../lolhex/data/augment_icons.json", "lolhex/data")]  # 海克斯强化符文离线图标库
 datas += [("../lolhex/data/item_knowledge.json", "lolhex/data")]  # 独立出装与针对策略知识库（scripts/update_item_knowledge.py）
+datas += [("../lolhex/data/patch_notes_bundled.json", "lolhex/data")]  # 海克斯大乱斗版本公告离线兜底（scripts/fetch_patch_notes.py）
 datas += [("../lolhex/data/cacert.pem", "lolhex/data")]  # 根证书（去掉 eMudhra，scripts/make_cacert.py）
 binaries = collect_dynamic_libs("onnxruntime")
 

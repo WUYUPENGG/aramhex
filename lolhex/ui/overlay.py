@@ -432,6 +432,17 @@ class BadgeLayer(_Layer):
                 lines.append(str(r["reroll_alt_hint"]))
             if r.get("crit_warning"):
                 lines.append(str(r["crit_warning"]))
+            pc = r.get("patch_change")
+            if isinstance(pc, dict) and pc.get("badge"):
+                icon = {"nerf": "⚠", "buff": "▲", "new": "✦"}.get(str(pc.get("direction") or ""), "◆")
+                short_txt = str(pc.get("short") or "").strip()
+                lag_tag = " · 数据延迟" if pc.get("stats_lag") else ""
+                if pc.get("direction") == "new":
+                    lines.append(f"{icon} {pc['badge']}海克斯{lag_tag}")
+                elif short_txt:
+                    lines.append(f"{icon} {pc['badge']}：{short_txt}{lag_tag}")
+                else:
+                    lines.append(f"{icon} {pc['badge']}{lag_tag}")
             # 标题框只是标题文字那么宽（还没校准时）：字长的（尊我为王那句）按字撑开，不让底框比字窄
             w = max(170.0, x1 - x0, fm_big.horizontalAdvance(label) + 20,
                     max((fm_small.horizontalAdvance(ln) for ln in lines), default=0) + 16)
@@ -486,8 +497,17 @@ class BadgeLayer(_Layer):
             p.setPen(color)
             p.drawText(QRect(rect.x() + tx_shift, rect.y() + 4, rect.width() - tx_shift, 24), Qt.AlignHCenter, label)
             p.setFont(f_small)
-            p.setPen(QColor(225, 228, 235))
             for k, ln in enumerate(lines):
+                if ln.startswith("⚠ "):
+                    p.setPen(QColor(252, 165, 165))
+                elif ln.startswith("▲ "):
+                    p.setPen(QColor(134, 239, 172))
+                elif ln.startswith("✦ "):
+                    p.setPen(QColor(216, 180, 254))
+                elif ln.startswith("◆ "):
+                    p.setPen(QColor(253, 224, 71))
+                else:
+                    p.setPen(QColor(225, 228, 235))
                 p.drawText(
                     QRect(rect.x() + 4 + tx_shift, rect.y() + 28 + 18 * k, rect.width() - 8 - tx_shift, 18),
                     Qt.AlignHCenter,
@@ -2625,6 +2645,17 @@ class ControlPanel(QWidget):
             if pk:
                 parts.append(f"<span style='color:#c9a0ff'>{escape(pk)}</span>")
         if d:
+            hpn = d.get("hero_patch_note") or snap.get("hero_patch_note")
+            if isinstance(hpn, dict) and hpn.get("badge"):
+                p_dir = str(hpn.get("direction") or "adjust")
+                p_col = {"nerf": "#fca5a5", "buff": "#86efac", "new": "#d8b4fe"}.get(p_dir, "#fde047")
+                p_ico = {"nerf": "⚠", "buff": "▲", "new": "✦"}.get(p_dir, "◆")
+                p_lag = "（胜率数据同步有延迟）" if hpn.get("stats_lag") else ""
+                p_short = escape(str(hpn.get("short") or "海克斯大乱斗平衡修正"))
+                parts.append(
+                    f"<span style='color:{p_col}'><b>{p_ico} {escape(str(hpn['badge']))}海斗修正</b>："
+                    f"{p_short}{escape(p_lag)}</span>"
+                )
             active_route = int(snap.get("build_route_index") or 0)
             in_game = snap.get("phase") == "ingame"
             icon_sz = int(getattr(self, "_ui_icon_px", 22) or 22)
@@ -3052,11 +3083,7 @@ def run(make_engine, minimized: bool = False) -> int:
     ov.notify = lambda text: tray.showMessage("海斗帮手", text, app_icon(), 12000)
     if not engine.settings.seen_welcome:
         def welcome():
-            engine.settings.seen_welcome = True
-            engine.settings.save()
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(main_win, "使用前", "请在游戏内设置-窗口模式中选择无边框/窗口。\n\n"
-                                    "全屏模式下截不到画面，识别不了。")
+            main_win.start_onboarding_tour(defer_if_busy=True)
         QTimer.singleShot(1200, welcome)
     failed = patch.take_failure()
     if failed:

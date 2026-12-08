@@ -781,6 +781,8 @@ class BuildsBoard(QWidget):
             live_owned,
             tuple(sorted(self._manual_owned)),
             theme.current_mode(),
+            ((panel_data or {}).get("hero_patch_note") or {}).get("badge"),
+            ((panel_data or {}).get("hero_patch_note") or {}).get("stats_lag"),
         )
         if sig == self._last_sig:
             return
@@ -861,6 +863,32 @@ class BuildsBoard(QWidget):
         rec = self.engine.shop_recommendations(hid, owned_items=merged_owned) if hasattr(self.engine, "shop_recommendations") else None
         next_id = (rec or {}).get("next_recommended_id")
         owned_set = set(merged_owned)
+
+        # ---- Row 0（可选）：当前英雄海克斯大乱斗专属版本平衡修正提醒 ----
+        hpn = d.get("hero_patch_note")
+        if isinstance(hpn, dict) and hpn.get("badge"):
+            p_card = _frame("notice")
+            pl = QVBoxLayout(p_card)
+            pl.setContentsMargins(12, 8, 12, 8)
+            pl.setSpacing(4)
+            p_head = QHBoxLayout()
+            p_head.setSpacing(6)
+            p_dir = str(hpn.get("direction") or "adjust")
+            p_kind = {"nerf": "bad", "buff": "good", "new": "prism"}.get(p_dir, "warn")
+            p_head.addWidget(_chip(f"海斗专属 · {hpn['badge']}", p_kind))
+            p_head.addWidget(QLabel(f"<b>{escape(str(hpn.get('name') or ''))}</b> 版本平衡改动"))
+            if hpn.get("stats_lag"):
+                p_head.addWidget(_chip("数据同步有延迟", "warn"))
+            p_head.addStretch(1)
+            pl.addLayout(p_head)
+            lines_html = "　｜　".join(escape(str(x)) for x in (hpn.get("lines") or [])[:4]) or escape(str(hpn.get("short") or ""))
+            if hpn.get("stats_lag") and hpn.get("stats_lag_reason"):
+                lines_html += f"<br><span style='color:{theme.WARN}'>{escape(str(hpn['stats_lag_reason']))}</span>"
+            detail_lab = QLabel(lines_html)
+            detail_lab.setTextFormat(Qt.RichText)
+            detail_lab.setWordWrap(True)
+            pl.addWidget(detail_lab)
+            self._hero_lay.addWidget(p_card)
 
         # ---- Row 1：左侧核心三件路线 + 右侧召唤师技能/加点/鞋/出门装 ----
         top_row = QHBoxLayout()
@@ -1267,6 +1295,7 @@ class AugmentsBoard(QWidget):
         self._hero_name = ""
         self._show_win = True
         self._icons = None
+        self._patch_meta: dict = {}
         self._last_sig = None
 
         lay = QVBoxLayout(self)
@@ -1288,6 +1317,12 @@ class AugmentsBoard(QWidget):
             self._filter_btns[code] = btn
         lay.addLayout(head)
 
+        self._patch_banner = QLabel()
+        self._patch_banner.setTextFormat(Qt.RichText)
+        self._patch_banner.setWordWrap(True)
+        self._patch_banner.hide()
+        lay.addWidget(self._patch_banner)
+
         self._grid_wrap = QWidget()
         self._grid_wrap.setObjectName("page")
         self._grid = QGridLayout(self._grid_wrap)
@@ -1305,10 +1340,20 @@ class AugmentsBoard(QWidget):
         self._last_sig = None
         self._rebuild()
 
-    def set_data(self, hero_name: str, augments: list[dict], show_win: bool, icons=None) -> None:
+    def set_data(self, hero_name: str, augments: list[dict], show_win: bool, icons=None, patch_meta: dict | None = None) -> None:
         iv = getattr(icons, "version", 0) if icons is not None else 0
-        sig = (hero_name, len(augments), self._rarity, show_win, theme.current_mode(), iv,
-               tuple((a.get("id"), a.get("name"), a.get("delta")) for a in augments[:6]))
+        pm = patch_meta if isinstance(patch_meta, dict) else {}
+        sig = (
+            hero_name,
+            len(augments),
+            self._rarity,
+            show_win,
+            theme.current_mode(),
+            iv,
+            pm.get("patch"),
+            pm.get("stats_lag"),
+            tuple((a.get("id"), a.get("name"), a.get("delta"), (a.get("patch_change") or {}).get("badge")) for a in augments[:12]),
+        )
         if sig == self._last_sig:
             return
         self._last_sig = sig
@@ -1316,10 +1361,27 @@ class AugmentsBoard(QWidget):
         self._augments = list(augments)
         self._show_win = show_win
         self._icons = icons
+        self._patch_meta = pm
         self._rebuild()
 
     def _rebuild(self) -> None:
         _clear_layout(self._grid)
+        pm_meta = self._patch_meta or {}
+        if pm_meta.get("patch") and (pm_meta.get("stats_lag") or pm_meta.get("augment_count")):
+            if pm_meta.get("stats_lag"):
+                msg = escape(str(pm_meta.get("stats_lag_reason") or f"{pm_meta['patch']} 强化符文已有版本改动，统计胜率同步存在延迟"))
+                self._patch_banner.setText(
+                    f"<span style='color:{theme.WARN}'><b>⚠ 版本改动提醒：</b>{msg}（以下带角标的符文已受本版本调整）</span>"
+                )
+            else:
+                self._patch_banner.setText(
+                    f"<span style='color:{theme.MUTED}'>已同步 {escape(str(pm_meta['patch']))} 海克斯大乱斗公告："
+                    f"受版本增强/削弱/新增影响的强化符文已标注角标，悬停可查看完整改动。</span>"
+                )
+            self._patch_banner.show()
+        else:
+            self._patch_banner.hide()
+
         if not self._augments:
             self._title.setText("<b style='font-size:14px'>英雄推荐海克斯榜单</b>")
             self._grid.addWidget(theme.mark(QLabel("选择英雄后，这里会展示该英雄各阶梯（棱彩 / 黄金 / 白银）高胜率增幅海克斯"), muted=True), 0, 0)
@@ -1327,17 +1389,25 @@ class AugmentsBoard(QWidget):
         self._title.setText(f"<b style='font-size:14px'>{escape(self._hero_name)} · 推荐海克斯榜单</b>")
         rows = [
             a for a in self._augments
-            if a.get("delta") is not None and a.get("sample") != "low"
+            if (a.get("delta") is not None and a.get("sample") != "low" or isinstance(a.get("patch_change"), dict))
             and (self._rarity == "all" or a.get("rarity") == self._rarity)
         ]
-        rows.sort(key=lambda a: -float(a["delta"]))
+        # 高胜率增幅排前；有版本改动的新海克斯（尚无胜率样本）排在其后仍可见
+        rows.sort(key=lambda a: (0 if a.get("delta") is not None and a.get("sample") != "low" else 1, -float(a["delta"]) if a.get("delta") is not None else 0.0))
         if not rows:
             self._grid.addWidget(theme.mark(QLabel("该稀有度暂无足够样本的推荐海克斯"), muted=True), 0, 0)
             return
         for idx, a in enumerate(rows[:12]):
             card = _frame("augCard")
             card.setMinimumHeight(54)
-            tip = f"{a.get('name', '')}\n{a.get('desc', '')}".strip()
+            pc = a.get("patch_change") if isinstance(a.get("patch_change"), dict) else None
+            tip_parts = [str(a.get("name") or ""), str(a.get("desc") or "")]
+            if pc:
+                tip_parts.append(f"\n【{pc.get('badge', '版本改动')}】")
+                tip_parts.extend(str(ln) for ln in (pc.get("lines") or ()))
+                if pc.get("stats_lag") and pc.get("stats_lag_reason"):
+                    tip_parts.append(f"提示：{pc['stats_lag_reason']}")
+            tip = "\n".join(x for x in tip_parts if x).strip()
             card.setToolTip(tip)
             cl = QHBoxLayout(card)
             cl.setContentsMargins(10, 8, 10, 8)
@@ -1355,11 +1425,25 @@ class AugmentsBoard(QWidget):
             if self._show_win and a.get("win") is not None:
                 sub_parts.append(f"胜率 {_pct(a['win'])}")
             nv.addWidget(theme.mark(QLabel(" · ".join(sub_parts)), muted=True))
+            if pc:
+                p_dir = str(pc.get("direction") or "adjust")
+                p_col = {"nerf": theme.BAD, "buff": theme.GOOD, "new": theme.PRISM}.get(p_dir, theme.WARN)
+                p_ico = {"nerf": "⚠", "buff": "▲", "new": "✦"}.get(p_dir, "◆")
+                p_short = escape(str(pc.get("short") or "版本平衡调整"))
+                p_lag = "（数据延迟）" if pc.get("stats_lag") else ""
+                plab = QLabel(f"<span style='color:{p_col};font-size:11px'>{p_ico} {p_short}{p_lag}</span>")
+                plab.setTextFormat(Qt.RichText)
+                plab.setWordWrap(True)
+                nv.addWidget(plab)
             cl.addLayout(nv, 1)
+            if pc and pc.get("badge"):
+                p_kind = {"nerf": "bad", "buff": "good", "new": "prism"}.get(str(pc.get("direction") or ""), "warn")
+                cl.addWidget(_chip(str(pc["badge"]), p_kind))
             cl.addWidget(_chip(RARITY_CN.get(rar, "海克斯"), r_kind))
-            delta = float(a["delta"])
-            d_kind = "good" if delta >= 1.0 else "accent" if delta >= 0 else "bad"
-            cl.addWidget(_chip(f"{delta:+.1f}%", d_kind))
+            if a.get("delta") is not None:
+                delta = float(a["delta"])
+                d_kind = "good" if delta >= 1.0 else "accent" if delta >= 0 else "bad"
+                cl.addWidget(_chip(f"{delta:+.1f}%", d_kind))
             self._grid.addWidget(card, idx // 2, idx % 2)
 
 
