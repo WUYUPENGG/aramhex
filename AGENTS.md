@@ -71,8 +71,10 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
    不用登录就能下。`test.1`/`test.2`/`test.3` 已经用掉了，**不要复用测试号**。
 8. 测试包**默认只出便携版**：安装包的 AppId 和官方版相同（`packaging/LolHex.iss:14`），
    装上去会被当成官方版升级。要验安装流程才用 Run workflow 取消勾选。
-9. 测试完整跑法（本机）：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q`，
-   期望 `1307 passed, 18 skipped`（18 = Windows-only；含 P0-1 至 P0-5 与 P1-6 至 P1-11 识别状态协议、防抖与一致性回归测试）。
+9. **每次代码更新与发包前必须执行标准化 5 道门禁回归流程**（详见 `docs/REGRESSION_TEST_FLOW.md`）：
+   - 开发自检（Gate 1–4，约 23 秒）：`.venv/bin/python scripts/run_regression.py --fast`
+   - 发包前完整回归（Gate 1–5 含全量 pytest）：`.venv/bin/python scripts/run_regression.py`
+   - 期望全量 `1362 passed, 18 skipped`（0 失败，退出码 0；覆盖逻辑/画面识别 P0–P1/热路径延迟预算/UI 几何契约与只读合规静态审计）。任何一道门禁失败**禁止 push 与打标签**。
 
 ## 3. 环境事实（别踩）
 
@@ -132,7 +134,9 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
-| `docs/FIX_TEST28.md` | **最新修复与优化记录（`test.28`）**：对局浮窗宽度对齐右下角小地图（默认 100% + 首次入局自动检测并持久化）、独立 25ms 商店关店看门狗 + 空背包跳过 5 档缩放搜索、后台低优先级 OCR 预热与设置页「低配省电模式」开关 |
+| `docs/FIX_TEST30.md` | **最新修复与优化记录（`test.30`）**：命运之武器（`3081`）自动捕获与首件正序提权联动、浮窗左右双边与右下角小地图像素级对齐、以及 5 道门禁自动化回归流程 |
+| `docs/REGRESSION_TEST_FLOW.md` | **标准化回归测试流程手册**：5 道自动化门禁（`scripts/run_regression.py`）、热路径延迟硬门槛、静态合规审计与 Windows 实机冒烟清单 |
+| `docs/FIX_TEST28.md` | `test.28` 修复与优化记录：对局浮窗宽度对齐右下角小地图（默认 100% + 首次入局自动检测并持久化）、独立 25ms 商店关店看门狗 + 空背包跳过 5 档缩放搜索、后台低优先级 OCR 预热与设置页「低配省电模式」开关 |
 | `docs/FIX_TEST27.md` | `test.27` 修复与优化记录：商店「快关慢扫」防残影（30ms 顶栏指纹探针 + 写回前二次核验 + Qt 事件直推 <2ms 隐藏）与海克斯三选一「已重随卡位追踪 + 跨卡位重随建议」 |
 | `docs/FIX_TEST26_PHASE2.md` | 第二阶段首版交付与修复记录（`test.26`）：本机 `127.0.0.1:2999` 纯只读实时属性接入、暴击溢出预警（含 `1336 升级：无尽之刃` 豁免）、750g 属性锻造优先级建议、13 类装备池升级海克斯（如 `1996 升级：耀光`）按英雄适配紫色框选 |
 | `docs/FIX_TEST25_PHASE1.md` | 第一阶段收尾与修复记录（`test.25`）：LCU 队友合并优先 + `#编号` 去重修复带顿号队友丢战绩、避坑横幅防遮挡、商店接入 `hero_augment_items.json` 与紫色「命运武器/海克斯联动」框、生产代码敏感信息清理与第二阶段规划 |

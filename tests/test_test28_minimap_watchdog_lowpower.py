@@ -74,15 +74,17 @@ def test_overlay_panel_width_tracks_minimap_ratio_and_dpr(tmp_path, monkeypatch)
     try:
         # 模拟 Windows 4K 150% DPI 缩放，默认 100% 小地图比例 -> 2160 * 0.255 / 1.5 = 367 逻辑像素（物理宽 551px = 小地图宽）
         monkeypatch.setattr(overlay.win, "IS_WINDOWS", True)
-        monkeypatch.setattr(panel.body_win, "devicePixelRatioF", lambda: 1.5)
+        monkeypatch.setattr(panel, "devicePixelRatioF", lambda: 1.5)
         panel._sync_resolution_scale(window.Rect(0, 0, 3840, 2160))
-        assert panel._ui_width_px == round(2160 * minimap.DEFAULT_MINIMAP_RATIO / 1.5)
+        assert panel._ui_width_px == round(round(2160 * minimap.DEFAULT_MINIMAP_RATIO) / 1.5)
+        assert panel._target_phys_w == round(2160 * minimap.DEFAULT_MINIMAP_RATIO)
         assert panel._ui_font_px == 12  # 避免 150% DPI 下字号双重放大
 
         # 若检测到玩家小地图放大到 0.33（约 130%），浮窗立即同步加宽至对应小地图宽度
         eng.settings.minimap_width_ratio = 0.33
         panel._sync_resolution_scale(window.Rect(0, 0, 3840, 2160))
-        assert panel._ui_width_px == round(2160 * 0.33 / 1.5)
+        assert panel._ui_width_px == round(round(2160 * 0.33) / 1.5)
+        assert panel._target_phys_w == round(2160 * 0.33)
     finally:
         panel.close()
         panel.deleteLater()

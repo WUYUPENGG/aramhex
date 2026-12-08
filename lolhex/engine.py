@@ -185,7 +185,8 @@ class Engine:
             "shop": None,          # 模块 B：商店打开时的装备框选状态
             "build_route_index": 0,  # 当前选中的核心三件出装路线索引（0=默认推荐，1/2=胜率备选路线）
             "build_route_items": None,  # 玩家在浮窗点击某条路线时的精确 3 件装备 ID，确保所见即所框
-            "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表
+            "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表（三选一关闭时自动按点击位置记录，也支持浮窗一键校正）
+            "last_offer_slots": [], # 最近一组出现过的三选一海克斯 ID（供浮窗快捷校正/补录）
             "skipped_items": [],   # 本局玩家在浮窗手动「跳过」的装备 ID 列表（新开局自动清空）
             "shop_recommend_paused": False,  # 本局玩家手动点击「取消推荐」时暂停商店打框（新开局自动恢复）
             "live_stats": None,    # 本机 127.0.0.1:2999 纯只读实时面板属性/暴击/金币/已购装备
@@ -1753,6 +1754,20 @@ class Engine:
             cur.append(aid)
         return self.set_picked_augments(cur)
 
+    def toggle_picked_augment(self, augment_id: str) -> list[str]:
+        """在浮窗快捷条中勾选/取消勾选某个本局已选海克斯，并立即重算联动出装与实时属性建议。"""
+        aid = str(augment_id or "").strip()
+        cur = [str(x) for x in (self.state.get("picked_augments") or ()) if str(x).strip()]
+        if aid:
+            if aid in cur:
+                cur.remove(aid)
+            else:
+                cur.append(aid)
+        res = self.set_picked_augments(cur)
+        if isinstance(self.state.get("live_stats"), dict):
+            self.update_live_stats(self.state.get("live_stats"))
+        return res
+
     def shop_recommendations(
         self,
         hero_id: str | None = None,
@@ -1823,34 +1838,46 @@ class Engine:
                 owned_items=owned,
                 skipped_items=skipped,
             )
+            complete_ids = self._complete_item_ids()
+            owned_complete = sum(1 for x in (owned_items or ()) if str(x) in complete_ids)
             # 同步接入上游统计表 hero_augment_items.json（如 3081 命运之武器 → 风暴狂涌等）
             if picked_augs and hasattr(self.store, "augment_items"):
                 syn_seen = {str(s["item_id"]) for s in augment_synergies}
                 augs_dict = getattr(self.store, "augments", None) or {}
+                stat_syns: list[dict] = []
                 for aid in picked_augs:
-                    hint = self.store.augment_items(hid, str(aid))
+                    aid_s = str(aid)
+                    hint = self.store.augment_items(hid, aid_s)
                     if not isinstance(hint, dict):
                         continue
-                    aug_name = str((augs_dict.get(str(aid)) or {}).get("name") or hint.get("title") or aid)
+                    aug_name = str((augs_dict.get(aid_s) or {}).get("name") or hint.get("title") or aid_s)
+                    badge_lbl = "命运武器" if aid_s == "3081" else (aug_name[:4] if aug_name else "海克斯联动")
+                    first_for_aug = True
                     for row_it in (hint.get("items") or ())[:3]:
                         iid = str(row_it.get("item") or row_it.get("item_id") or "")
                         if not iid or iid in excluded or iid in syn_seen:
                             continue
                         syn_seen.add(iid)
-                        augment_synergies.insert(0, {
+                        # 3081 命运之武器强化首件传说装备：未完成首件成装前，将最高胜率联动首件提权为第一推荐
+                        promote_first = bool(aid_s == "3081" and owned_complete == 0 and first_for_aug)
+                        first_for_aug = False
+                        stat_syns.append({
                             "item_id": iid,
                             "name": row_it.get("name") or iid,
                             "icon": row_it.get("icon"),
                             "source": "rule",
                             "disclaimer": "海克斯联动 · 统计推荐",
-                            "rule_id": f"augment_stat_{aid}",
-                            "rule_reason": f"{aug_name}：该海克斯高胜率联动装备",
-                            "priority_override": False,
+                            "rule_id": f"augment_stat_{aid_s}",
+                            "badge_label": badge_lbl,
+                            "rule_reason": f"{aug_name}：该海克斯高胜率联动首件" if aid_s == "3081" else f"{aug_name}：该海克斯高胜率联动装备",
+                            "priority_override": promote_first,
                             "base_pick": row_it.get("pick"),
                             "base_win": row_it.get("win"),
                             "base_games": row_it.get("games"),
                             "low_sample": bool(row_it.get("low_sample")),
                         })
+                if stat_syns:
+                    augment_synergies = stat_syns + augment_synergies
             rule_map = {r["item_id"]: r for r in rules}
             syn_map = {s["item_id"]: s for s in augment_synergies}
             live_stats = self.state.get("live_stats")
@@ -2500,6 +2527,8 @@ class Engine:
                 self._enemy_roster.reset()
             self._shop_memo = None
             self._shop_anchor_fp = None
+            self._last_offer_cursor_col = None
+            self._last_offer_cursor_at = 0.0
             self._last_cs_allies = []
             if getattr(self, "_shop_view_cache", None) is not None:
                 self._shop_view_cache.reset()
@@ -2508,7 +2537,7 @@ class Engine:
                               allies=[], enemies=None, scoreboard=None,
                               match_teammates=[],
                               inventory=empty_inventory_state(),
-                              shop=None, picked_augments=[], skipped_items=[],
+                              shop=None, picked_augments=[], last_offer_slots=[], skipped_items=[],
                               shop_recommend_paused=False,
                               live_stats=None, stat_advice=None)
 
@@ -2978,66 +3007,148 @@ class Engine:
                 self._evaluation_revision += 1  # 在途重算不能把旧可见状态带回来。
                 current["pending_columns"] = masked
 
+    @staticmethod
+    def _infer_offer_cursor_col(boxes, cursor_xy: tuple[int, int] | None) -> int | None:
+        """根据物理鼠标坐标与三选一标题框区域，推断玩家当前指向/点击了哪一张海克斯卡片（0/1/2/3）。"""
+        if not boxes or not cursor_xy or len(cursor_xy) != 2:
+            return None
+        cx, cy = int(cursor_xy[0]), int(cursor_xy[1])
+        if cx <= 0 and cy <= 0:
+            return None
+        valid = [
+            (idx, b)
+            for idx, b in enumerate(boxes)
+            if isinstance(b, (list, tuple)) and len(b) == 4 and b[2] > b[0] and b[3] > b[1]
+        ]
+        if not valid:
+            return None
+        valid.sort(key=lambda item: (item[1][0] + item[1][2]) / 2.0)
+        avg_w = sum(b[2] - b[0] for _, b in valid) / len(valid)
+        avg_h = sum(b[3] - b[1] for _, b in valid) / len(valid)
+        y_top = min(b[1] for _, b in valid) - avg_h * 3.8
+        y_bot = max(b[3] for _, b in valid) + avg_h * 7.8
+        if not (y_top <= cy <= y_bot):
+            return None
+        centers = [(idx, (b[0] + b[2]) / 2.0, b[0], b[2]) for idx, b in valid]
+        pad_x = max(24.0, avg_w * 0.45)
+        if cx < centers[0][2] - pad_x or cx > centers[-1][3] + pad_x:
+            return None
+        for pos, (idx, center_x, _x0, _x1) in enumerate(centers):
+            left_bound = float("-inf") if pos == 0 else (centers[pos - 1][1] + center_x) / 2.0
+            right_bound = float("inf") if pos == len(centers) - 1 else (center_x + centers[pos + 1][1]) / 2.0
+            if left_bound <= cx <= right_bound:
+                return idx
+        return None
+
+    def _sample_offer_cursor(self, boxes) -> int | None:
+        try:
+            pos = win.cursor_pos()
+        except Exception:
+            return None
+        col = self._infer_offer_cursor_col(boxes, pos)
+        if col is not None:
+            self._last_offer_cursor_col = col
+            self._last_offer_cursor_at = time.monotonic()
+        return col
+
+    def _record_offer_pick(self, prev: dict | None) -> str | None:
+        """三选一关闭时，根据关闭瞬间或最后 2 秒内鼠标所在卡片列自动记录玩家选中的海克斯。"""
+        if not isinstance(prev, dict):
+            return None
+        prev_slots = [str(s) if s else "" for s in (prev.get("slots") or ())]
+        non_empty = [s for s in prev_slots if s]
+        if non_empty:
+            self.state["last_offer_slots"] = list(dict.fromkeys(non_empty))
+        col = self._sample_offer_cursor(prev.get("boxes"))
+        if col is None:
+            last_col = getattr(self, "_last_offer_cursor_col", None)
+            last_at = float(getattr(self, "_last_offer_cursor_at", 0.0) or 0.0)
+            if last_col is not None and (time.monotonic() - last_at) <= 2.5:
+                col = last_col
+        self._last_offer_cursor_col = None
+        self._last_offer_cursor_at = 0.0
+        if col is None or not (0 <= col < len(prev_slots)) or not prev_slots[col]:
+            return None
+        aid = prev_slots[col]
+        cur = [str(x) for x in (self.state.get("picked_augments") or ()) if x]
+        if aid not in cur:
+            cur.append(aid)
+            self.state["picked_augments"] = cur
+            aug_name = ((getattr(self.store, "augments", None) or {}).get(aid) or {}).get("name") or aid
+            log.info("已自动记录玩家选中的海克斯：%s（%s，列 %d）", aid, aug_name, col)
+            return aid
+        return None
+
     def _on_offer(self, offer) -> None:
         context = (offer.trace or {}).get("context") if offer is not None else None
         if context and (invalid := self._scan_invalid_reason(context)):
             self._discard_scan(self._detector, context, invalid)
             return
+        picked_new: str | None = None
         with self._lock:
             prev = self.state.get("offer")
             if offer is None:
                 self._evaluation_revision += 1
+                if self.state.get("phase") == "ingame" and prev is not None:
+                    picked_new = self._record_offer_pick(prev)
                 self.state.update(offer=None, evaluation=None)
-                return
-            if self.state["phase"] != "ingame" or (context and context[0] != getattr(self, "_scan_epoch", 0)):
+            elif self.state["phase"] != "ingame" or (context and context[0] != getattr(self, "_scan_epoch", 0)):
                 return  # 这帧识别完成时已经退出对局，不再发布旧卡片。
-            if getattr(offer, "group_changed", False):
+            elif getattr(offer, "group_changed", False):
                 self._evaluation_revision += 1
+                if prev is not None:
+                    picked_new = self._record_offer_pick(prev)
                 self.state.update(offer=None, evaluation=None)
-                return
-            slots = list(offer.slots)
-            if prev and prev.get("corrected") and len(prev["slots"]) == len(slots):
-                slots = [s or p for s, p in zip(slots, prev["slots"])]
-            if prev and prev["slots"] == slots:
-                if tuple(prev.get("pending_columns", ())) != tuple(offer.pending_columns):
-                    self._evaluation_revision += 1
-                # 卡片内容不变也可能移动或切换分辨率：保留评分，更新绘制坐标。
-                prev.update(texts=offer.texts, scores=offer.scores, boxes=offer.boxes, at=offer.at,
-                            padded=offer.padded, source=offer.source, observation=offer.observation,
-                            pending_columns=offer.pending_columns, _scan_context=context)
-                return
-            if prev and len(prev["slots"]) == len(slots):
-                # 新分数尚未算好也先隐藏已换卡列，另外两列继续画原来的完整结果。
-                self._mask_offer_columns([p or old != new for p, old, new in
-                                          zip(offer.pending_columns, prev["slots"], slots)], context)
-            # 追踪每列是否已使用过单次重随：同组内有已知卡位换成了不同海克斯，且非整组同时换卡
-            if prev and len(prev["slots"]) == len(slots):
-                prev_rerolled = list(prev.get("rerolled_columns") or (False,) * len(slots))
-                changed_known = [
-                    i for i, (old, new) in enumerate(zip(prev["slots"], slots))
-                    if old is not None and new is not None and old != new
-                ]
-                if len(slots) >= 2 and len(changed_known) >= len(slots):
-                    rerolled_columns = (False,) * len(slots)
-                else:
-                    if not prev.get("corrected"):
-                        for i in changed_known:
-                            prev_rerolled[i] = True
-                    rerolled_columns = tuple(prev_rerolled)
             else:
-                rerolled_columns = (False,) * len(slots)
-            # 每列从什么时候开始没认出（浮窗前几秒写「识别中」，卡刚翻出来字没读全时不闪「未知」）
-            now = time.monotonic()
-            before = (prev or {}).get("unread_since") or [None] * len(slots)
-            unread_since = [None if s else (before[i] if i < len(before) and before[i] is not None
-                                            and prev and not prev["slots"][i] else now)
-                            for i, s in enumerate(slots)]
-            next_offer = {"slots": slots, "texts": offer.texts, "scores": offer.scores,
-                          "boxes": offer.boxes, "at": offer.at, "padded": offer.padded,
-                          "source": offer.source, "observation": offer.observation,
-                          "unread_since": unread_since, "pending_columns": offer.pending_columns,
-                          "rerolled_columns": rerolled_columns,
-                          "_scan_context": context}
+                self._sample_offer_cursor(offer.boxes)
+                slots = list(offer.slots)
+                if prev and prev.get("corrected") and len(prev["slots"]) == len(slots):
+                    slots = [s or p for s, p in zip(slots, prev["slots"])]
+                if prev and prev["slots"] == slots:
+                    if tuple(prev.get("pending_columns", ())) != tuple(offer.pending_columns):
+                        self._evaluation_revision += 1
+                    # 卡片内容不变也可能移动或切换分辨率：保留评分，更新绘制坐标。
+                    prev.update(texts=offer.texts, scores=offer.scores, boxes=offer.boxes, at=offer.at,
+                                padded=offer.padded, source=offer.source, observation=offer.observation,
+                                pending_columns=offer.pending_columns, _scan_context=context)
+                    return
+                if prev and len(prev["slots"]) == len(slots):
+                    # 新分数尚未算好也先隐藏已换卡列，另外两列继续画原来的完整结果。
+                    self._mask_offer_columns([p or old != new for p, old, new in
+                                              zip(offer.pending_columns, prev["slots"], slots)], context)
+                # 追踪每列是否已使用过单次重随：同组内有已知卡位换成了不同海克斯，且非整组同时换卡
+                if prev and len(prev["slots"]) == len(slots):
+                    prev_rerolled = list(prev.get("rerolled_columns") or (False,) * len(slots))
+                    changed_known = [
+                        i for i, (old, new) in enumerate(zip(prev["slots"], slots))
+                        if old is not None and new is not None and old != new
+                    ]
+                    if len(slots) >= 2 and len(changed_known) >= len(slots):
+                        rerolled_columns = (False,) * len(slots)
+                    else:
+                        if not prev.get("corrected"):
+                            for i in changed_known:
+                                prev_rerolled[i] = True
+                        rerolled_columns = tuple(prev_rerolled)
+                else:
+                    rerolled_columns = (False,) * len(slots)
+                # 每列从什么时候开始没认出（浮窗前几秒写「识别中」，卡刚翻出来字没读全时不闪「未知」）
+                now = time.monotonic()
+                before = (prev or {}).get("unread_since") or [None] * len(slots)
+                unread_since = [None if s else (before[i] if i < len(before) and before[i] is not None
+                                                and prev and not prev["slots"][i] else now)
+                                for i, s in enumerate(slots)]
+                next_offer = {"slots": slots, "texts": offer.texts, "scores": offer.scores,
+                              "boxes": offer.boxes, "at": offer.at, "padded": offer.padded,
+                              "source": offer.source, "observation": offer.observation,
+                              "unread_since": unread_since, "pending_columns": offer.pending_columns,
+                              "rerolled_columns": rerolled_columns,
+                              "_scan_context": context}
+        if offer is None or getattr(offer, "group_changed", False):
+            # 选完海克斯后若已有实时面板属性，立刻重算暴击溢出豁免与属性建议（如 1336 升级：无尽之刃）
+            if picked_new and isinstance(self.state.get("live_stats"), dict):
+                self.update_live_stats(self.state.get("live_stats"))
+            return
         # 计算期间保留上一对完整结果；新卡片和新评分一起发布，避免定时刷新的界面读到空评分而整组隐藏。
         evaluation = self._reevaluate(next_offer)
         trace = offer.trace

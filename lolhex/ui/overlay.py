@@ -1373,6 +1373,15 @@ class ControlPanel(QWidget):
         self.rec_action_bar.hide()
         ic_lay.addWidget(self.rec_action_bar)
 
+        # 本局已选海克斯与最近三选一快捷确认条（仅在识别到三选一或已有已选海克斯时显示，零像素影响初始布局）
+        self.aug_pick_bar = QWidget()
+        self.aug_pick_lay = QHBoxLayout(self.aug_pick_bar)
+        self.aug_pick_lay.setContentsMargins(0, 2, 0, 0)
+        self.aug_pick_lay.setSpacing(4)
+        self._aug_pick_sig: tuple = ()
+        self.aug_pick_bar.hide()
+        ic_lay.addWidget(self.aug_pick_bar)
+
         bl.addWidget(hero_card)
         bl.addLayout(self.cands)
         bl.addLayout(search_row)
@@ -1511,18 +1520,30 @@ class ControlPanel(QWidget):
                 self._publish()
             return
         bw.adjustSize()
-        k = self.devicePixelRatioF() or 1.0
+        k = max(1.0, float(self.devicePixelRatioF() or 1.0))
         icon = win.window_rect(int(self.winId())) if win.IS_WINDOWS else None
         if icon:
             hb = int(bw.winId())
-            w, h = round(bw.width() * k), round(bw.height() * k)
+            target_phys_w = getattr(self, "_target_phys_w", None)
+            if not getattr(self, "_last_in_client", False) and target_phys_w:
+                w = int(target_phys_w)
+            else:
+                w = round(bw.width() * k)
+            h = round(bw.height() * k)
             rect_ref = self._last_target_rect
             align_right = (
                 (icon.left + icon.width // 2 >= rect_ref.left + rect_ref.width // 2)
                 if rect_ref is not None
                 else (self.corner == "top-right")
             )
-            x = icon.left + icon.width - w if align_right else icon.left
+            custom = getattr(getattr(self.engine, "settings", None), "overlay_custom_pos", None)
+            has_custom = isinstance(custom, (list, tuple)) and len(custom) == 2
+            if not getattr(self, "_last_in_client", False) and rect_ref is not None and align_right and not has_custom:
+                # 对局内且未手拖时，右边缘严格对齐右下角小地图右外框（仅 2–5px 物理边距），左右两边与小地图垂直成一直线
+                m_px = max(2, round(rect_ref.height * 0.002))
+                x = rect_ref.right - m_px - w
+            else:
+                x = icon.left + icon.width - w if align_right else icon.left
             if rect_ref is not None:
                 x = max(rect_ref.left, min(rect_ref.right - w, x))
             target = win.Rect(x, icon.top + icon.height + round(4 * k), w, h)
@@ -1786,6 +1807,55 @@ class ControlPanel(QWidget):
             self.update_from(self.engine.snapshot())
         self.give_back_focus()
 
+    def _toggle_picked_aug(self, aid: str) -> None:
+        if hasattr(self.engine, "toggle_picked_augment"):
+            self.engine.toggle_picked_augment(aid)
+            if hasattr(self.engine, "snapshot"):
+                self.update_from(self.engine.snapshot())
+        self.give_back_focus()
+
+    def _sync_aug_pick_bar(self, snap: dict) -> None:
+        if not hasattr(self, "aug_pick_bar"):
+            return
+        picked = [str(x) for x in (snap.get("picked_augments") or ()) if x]
+        recent = [str(x) for x in (snap.get("last_offer_slots") or ()) if x]
+        # 合并展示：已选海克斯在前 + 最近一组未选卡在后（最多 4 枚芯片，方便 1 键校正）
+        ordered = list(dict.fromkeys([*picked, *recent]))[:4]
+        sig = (tuple(picked), tuple(ordered))
+        if sig == getattr(self, "_aug_pick_sig", ()):
+            return
+        self._aug_pick_sig = sig
+        while self.aug_pick_lay.count():
+            item = self.aug_pick_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if not ordered:
+            self.aug_pick_bar.hide()
+            return
+        augs_map = getattr(getattr(self.engine, "store", None), "augments", None) or {}
+        picked_set = set(picked)
+        for aid in ordered:
+            name = str((augs_map.get(aid) or {}).get("name") or aid)
+            short = name[:5]
+            is_on = aid in picked_set
+            btn = QPushButton(f"✓{short}" if is_on else f"+{short}")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(f"海克斯「{name}」：{'已启用出装联动，点击取消' if is_on else '点击标记为已选并立刻联动商店出装'}")
+            if is_on:
+                btn.setStyleSheet(
+                    "QPushButton{background:#3b1d5e;color:#e9d5ff;border:1px solid #c084fc;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:600}"
+                    "QPushButton:hover{background:#4c1d95}"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton{background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:5px;padding:1px 6px;font-size:11px}"
+                    "QPushButton:hover{border-color:#c084fc;color:#f3e8ff}"
+                )
+            btn.clicked.connect(lambda _=False, x=aid: self._toggle_picked_aug(x))
+            self.aug_pick_lay.addWidget(btn)
+        self.aug_pick_lay.addStretch(1)
+        self.aug_pick_bar.show()
+
     def _sync_mate_actions(self, mates: list[dict], phase: str | None) -> None:
         sig = (
             phase,
@@ -1854,15 +1924,18 @@ class ControlPanel(QWidget):
         h = int(getattr(rect, "height", 0) or 0)
         if h <= 0:
             h = 1080
-        dpr = max(1.0, float(self.body_win.devicePixelRatioF())) if win.IS_WINDOWS else 1.0
+        # 统一使用主窗（self）的 devicePixelRatioF，避免 body_win 首次显示前返回 1.0 导致 4K 下按 1.5x 二次放大
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0)) if win.IS_WINDOWS else 1.0
         if in_client:
             width_px = max(360, min(460, round(360 * user_scale)))
+            self._target_phys_w = None
             base_font, base_icon = 12, 22
         else:
             saved_ratio = float(getattr(st, "minimap_width_ratio", 0.0) or 0.0)
             eff_ratio = saved_ratio if (MIN_MINIMAP_RATIO <= saved_ratio <= MAX_MINIMAP_RATIO) else DEFAULT_MINIMAP_RATIO
-            # 物理宽度 = h * eff_ratio，换算成 Qt 逻辑宽度时除以真实 DPI 缩放倍率，避免 4K 150%/200% 双重放大
-            width_px = max(256, min(520, round((h * eff_ratio / dpr) * user_scale)))
+            phys_w = max(256, min(round(h * 0.46), round(h * eff_ratio * user_scale)))
+            width_px = max(256, min(520, round(phys_w / dpr)))
+            self._target_phys_w = phys_w
             if h > 1650 and dpr < 1.25:
                 base_font, base_icon = 14, 24
             elif h > 1200 and dpr < 1.25:
@@ -1880,9 +1953,12 @@ class ControlPanel(QWidget):
             self._ui_width_px = width_px
             self._ui_icon_px = icon_px
             self.body.setFixedWidth(width_px)
+            self.body_win.setFixedWidth(width_px)
             self._apply_body_style()
             self.body.adjustSize()
             self.body_win.adjustSize()
+            if self.expanded and self.isVisible():
+                self._place_body()
 
     def set_opacity_pct(self, pct: int) -> None:
         val = max(25, min(100, int(pct)))
@@ -2468,6 +2544,7 @@ class ControlPanel(QWidget):
                     )
                 if not self.rec_action_bar.isVisible():
                     self.rec_action_bar.show()
+            self._sync_aug_pick_bar(snap)
             rules = d.get("rule_adjustments") or []
             if rules and snap.get("settings", {}).get("enemy_rules", True):
                 r_names = "、".join(escape(r.get("name") or str(r.get("item_id") or "")) for r in rules[:3])
@@ -2484,6 +2561,8 @@ class ControlPanel(QWidget):
             self._current_skip_id = ""
             if hasattr(self, "rec_action_bar") and not self.rec_action_bar.isHidden():
                 self.rec_action_bar.hide()
+            if hasattr(self, "aug_pick_bar") and not self.aug_pick_bar.isHidden():
+                self.aug_pick_bar.hide()
         if snap.get("vision", {}).get("blank"):
             parts.append("<span style='color:#ff7a6b'>游戏可能是全屏模式，无法识别。请在游戏内设置-窗口模式中选择无边框/窗口。</span>")
         parts.append(f"<span style='color:#8b93a7'>{data_status_html(snap.get('data', {}))}</span>")
