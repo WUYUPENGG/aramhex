@@ -17,7 +17,7 @@ import time
 from html import escape
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen, QPixmap, QRegion
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
@@ -116,6 +116,41 @@ def hint_title(hint) -> str:
 
 
 HINT_BG = QColor(16, 20, 28, 170)  # 半透明：只是浮在卡片空白处，不当遮罩用
+
+
+def _paint_glass_card(
+    p: QPainter,
+    rect: QRect,
+    *,
+    radius: int = 8,
+    border_color: QColor | None = None,
+    border_width: float = 1.0,
+    alpha: int = 228,
+    glow: bool = False,
+) -> None:
+    """绘制高质感深海磨砂玻璃卡片（垂直微渐变 + 顶部 1px 镜面高光线 + 可选外微光）。"""
+    if glow and border_color is not None:
+        glow_col = QColor(border_color.red(), border_color.green(), border_color.blue(), 58)
+        p.setPen(QPen(glow_col, 4))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(rect.adjusted(-1, -1, 1, 1), radius + 1, radius + 1)
+
+    grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+    grad.setColorAt(0.0, QColor(22, 29, 44, min(250, alpha)))
+    grad.setColorAt(1.0, QColor(10, 14, 22, min(255, alpha + 16)))
+    p.setPen(Qt.NoPen)
+    p.setBrush(grad)
+    p.drawRoundedRect(rect, radius, radius)
+
+    # 顶部 1px 镜面高光线，提升玻璃立体层次感
+    if rect.width() > 24 and rect.height() > 16:
+        p.setPen(QPen(QColor(255, 255, 255, 42), 1))
+        p.drawLine(rect.left() + radius, rect.top() + 1, rect.right() - radius, rect.top() + 1)
+
+    if border_color is not None and border_width > 0:
+        p.setPen(QPen(border_color, border_width))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
 
 
 class _Layer(QWidget):
@@ -381,12 +416,16 @@ class BadgeLayer(_Layer):
         drawn = []
         for r, label, color, lines, rect, hr, cx, y0, yc in self._badge_layout(snap):
             drawn.append(rect)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(10, 12, 16, 215))
-            p.drawRoundedRect(rect, 6, 6)
-            p.setPen(QPen(color, 2 if r["verdict"] == "best" else 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 6, 6)
+            is_best = r["verdict"] == "best"
+            _paint_glass_card(
+                p,
+                rect,
+                radius=8,
+                border_color=color,
+                border_width=2.0 if is_best else 1.2,
+                alpha=226,
+                glow=is_best,
+            )
             p.setFont(f_big)
             p.setPen(color)
             p.drawText(QRect(rect.x(), rect.y() + 4, rect.width(), 24), Qt.AlignHCenter, label)
@@ -1007,10 +1046,16 @@ class ShopLayer(_Layer):
             elif order is not None and not is_next and pick is not None:
                 stat = f" {int(round(pick * 100))}%"
             label = badge_txt + stat
-            tag_rect = QRect(int(x0 - 6), int(y1 + 2), int(pw + 12), int(px * 1.5))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(11, 15, 22, self.bg_alpha))
-            p.drawRoundedRect(tag_rect, 4, 4)
+            tag_rect = QRect(int(x0 - 6), int(y1 + 2), int(pw + 12), int(px * 1.55))
+            _paint_glass_card(
+                p,
+                tag_rect,
+                radius=5,
+                border_color=QColor(border.red(), border.green(), border.blue(), 145),
+                border_width=1.0,
+                alpha=self.bg_alpha,
+                glow=False,
+            )
             p.setPen(border)
             p.drawText(tag_rect, Qt.AlignCenter, QFontMetrics(font).elidedText(label, Qt.ElideRight, tag_rect.width() - 4))
             drawn.append(tag_rect)
@@ -1043,9 +1088,15 @@ class ShopLayer(_Layer):
                 bx = int((ax0 + ax1 - bw) / 2)
                 by = max(4, int(ay0) - bh - 4)
                 banner = QRect(bx, by, bw, bh)
-                p.setPen(QPen(guide_col, 1.5))
-                p.setBrush(QColor(11, 15, 22, min(245, self.bg_alpha + 20)))
-                p.drawRoundedRect(banner, 7, 7)
+                _paint_glass_card(
+                    p,
+                    banner,
+                    radius=8,
+                    border_color=guide_col,
+                    border_width=1.5,
+                    alpha=min(242, self.bg_alpha + 20),
+                    glow=True,
+                )
                 p.setPen(guide_col)
                 p.drawText(banner, Qt.AlignCenter, fm.elidedText(g_txt, Qt.ElideRight, bw - 12))
                 drawn.append(banner)

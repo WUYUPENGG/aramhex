@@ -156,6 +156,7 @@ class Engine:
         self._enemy_roster = EnemyRosterState()  # 敌方 5 槽位来源优先级状态机（手动 > 加载页 > 记分板）
         self._shop_memo = None         # 局内商店格子静止缓存（模块 B）
         self._shop_anchor_fp = None    # 已开商店顶栏缩略指纹（30ms 极速关店探针，杜绝冰面/HDR 误判残影）
+        self._shop_grid_fp = None      # 已开商店网格微缩略指纹（30ms 滚动/切页即时重扫，消除拖滚偏移）
         self._shop_listeners: list = []  # 商店开/关事件直推监听（砍掉 90ms UI 定时轮询残影）
         self._last_aux_scan = 0.0
         from .data.icons import IconCache
@@ -1393,6 +1394,7 @@ class Engine:
                         shop_hit = False
             if not shop_hit:
                 self._shop_anchor_fp = None
+                self._shop_grid_fp = None
                 if getattr(self, "_shop_view_cache", None) is not None:
                     self._shop_view_cache.clear_live()
                 if shop_open:
@@ -1402,15 +1404,44 @@ class Engine:
                 shop_degraded = (self.state.get("shop") or {}).get("quality") == "degraded"
                 base_gap = 0.45 if getattr(self.settings, "low_power_mode", False) else 0.24
                 rescan_gap = 0.08 if shop_degraded else base_gap
-                if not shop_open or cur_now - last_full_shop >= rescan_gap:
+
+                # 开店期间轻量检测装备网格区是否发生滚动/切换（<0.5ms），一旦滚动立即突破节流重扫并清旧滞回，消除框偏移
+                grid_scrolled = False
+                if shop_open and cur_now - last_full_shop < rescan_gap and cur_now - last_full_shop >= 0.05:
+                    gx0, gy0, gx1, gy1 = shop_mod.pixel_box(
+                        shop_mod.DEFAULT_LAYOUT.grid_region or (0.20, 0.20, 0.52, 0.72),
+                        rect.width,
+                        rect.height,
+                        (rect.left, rect.top),
+                        anchor="center",
+                    )
+                    if gx1 > gx0 and gy1 > gy0:
+                        g_crop = capture.grab(win.Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), mask=False)
+                        g_fp = shop_mod.anchor_fingerprint(g_crop) if not capture.is_blank(g_crop) else None
+                        prev_g_fp = getattr(self, "_shop_grid_fp", None)
+                        if g_fp is not None and prev_g_fp is not None and g_fp.shape == prev_g_fp.shape:
+                            import numpy as _np
+                            if float(_np.mean(_np.abs(g_fp - prev_g_fp))) > 4.5:
+                                grid_scrolled = True
+                                self._shop_grid_fp = g_fp
+                                if getattr(self, "_shop_view_cache", None) is not None:
+                                    self._shop_view_cache.clear_live()
+                        elif g_fp is not None:
+                            self._shop_grid_fp = g_fp
+
+                if not shop_open or grid_scrolled or cur_now - last_full_shop >= rescan_gap:
                     t_grab0 = time.perf_counter()
                     frame = capture.grab(rect, mask=False)
                     grab_ms = (time.perf_counter() - t_grab0) * 1000.0
                     if not capture.is_blank(frame):
                         post_strip_holder: list = []
+                        pre_anchor_fp = getattr(self, "_shop_anchor_fp", None)
 
                         def _verify_still_open(candidate: dict) -> bool:
-                            """写回前 <0.3ms 二次复核当前屏幕顶栏，杜绝 scan_shop 计算中途按 P 关店导致的旧帧回写残影。"""
+                            """写回前 <0.3ms 二次复核当前屏幕顶栏 + 指纹，杜绝 scan_shop 计算中途按 P 关店导致的旧帧回写残影。"""
+                            # 若独立看门狗在 scan_shop 期间已触发关店，立刻中止回写
+                            if shop_open and not bool((self.state.get("shop") or {}).get("open")):
+                                return False
                             cand_px = candidate.get("anchor_px")
                             if isinstance(cand_px, (list, tuple)) and len(cand_px) == 4 and cand_px[2] > cand_px[0] and cand_px[3] > cand_px[1]:
                                 px0, py0, px1, py1 = int(cand_px[0]), int(cand_px[1]), int(cand_px[2]), int(cand_px[3])
@@ -1421,6 +1452,9 @@ class Engine:
                             pstrip = capture.grab(win.Rect(px0, py0, px1 - px0, py1 - py0), mask=False)
                             if not shop_mod.looks_like_shop_chrome_crop(pstrip):
                                 return False
+                            if shop_open and pre_anchor_fp is not None:
+                                if not shop_mod.anchor_matches_fingerprint(pstrip, pre_anchor_fp):
+                                    return False
                             post_strip_holder.append(pstrip)
                             return True
 
@@ -1430,8 +1464,13 @@ class Engine:
                         if res and res.get("open"):
                             ref_crop = post_strip_holder[0] if post_strip_holder else strip
                             self._shop_anchor_fp = shop_mod.anchor_fingerprint(ref_crop)
+                            # 同步记录本次识别后的网格指纹，作为下一次 30ms 滚动检测基准
+                            g_reg = shop_mod.DEFAULT_LAYOUT.grid_region or (0.20, 0.20, 0.52, 0.72)
+                            g_sub = shop_mod._crop(frame, g_reg, anchor="center")
+                            self._shop_grid_fp = shop_mod.anchor_fingerprint(g_sub) if g_sub is not None and getattr(g_sub, "size", 0) else None
                         else:
                             self._shop_anchor_fp = None
+                            self._shop_grid_fp = None
                         if not shop_open and res and res.get("open"):
                             timing = res.get("timing_ms") or {}
                             log.debug(
@@ -1562,6 +1601,7 @@ class Engine:
                 still_open = False
         if not still_open:
             self._shop_anchor_fp = None
+            self._shop_grid_fp = None
             if getattr(self, "_shop_view_cache", None) is not None:
                 self._shop_view_cache.clear_live()
             self._set(shop=None)
