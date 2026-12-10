@@ -68,6 +68,7 @@ GATES: list[tuple[str, str, list[str], bool]] = [
             "tests/test_review_113_regressions.py",
             "tests/test_test33_frame_styles.py",
             "tests/test_test34_patch_notes_and_onboarding.py",
+            "tests/test_test36_badge_wrap_and_augment_double_confirm.py",
         ],
         False,
     ),

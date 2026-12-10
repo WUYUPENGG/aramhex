@@ -185,8 +185,9 @@ class Engine:
             "shop": None,          # 模块 B：商店打开时的装备框选状态
             "build_route_index": 0,  # 当前选中的核心三件出装路线索引（0=默认推荐，1/2=胜率备选路线）
             "build_route_items": None,  # 玩家在浮窗点击某条路线时的精确 3 件装备 ID，确保所见即所框
-            "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表（三选一关闭时自动按点击位置记录，也支持浮窗一键校正）
+            "picked_augments": [], # 模块 D：本局已选海克斯 ID 列表（三选一关闭时自动按点击位置记录，也支持浮窗一键校正与 Tab 双重巩固）
             "last_offer_slots": [], # 最近一组出现过的三选一海克斯 ID（供浮窗快捷校正/补录）
+            "offer_history": [],    # 本局每轮三选一出现过的完整候选池（供 Tab 3×2 图标双重巩固精准消歧）
             "skipped_items": [],   # 本局玩家在浮窗手动「跳过」的装备 ID 列表（新开局自动清空）
             "shop_recommend_paused": False,  # 本局玩家手动点击「取消推荐」时暂停商店打框（新开局自动恢复）
             "global_shield_encounter": False,  # 本局存在全局护盾奇遇/海克斯（如死亡蜡烛全队护盾）时手动一键激活破盾优先
@@ -593,6 +594,31 @@ class Engine:
                         if hid not in merged_allies and len(merged_allies) < 5:
                             merged_allies.append(hid)
                     self.state["allies"] = merged_allies[:5]
+            my_hid = str(self.state.get("hero_id") or "")
+            offer_history = list(self.state.get("offer_history") or ())
+        # 双重巩固机制：Tab 记分板打开时同步扫描玩家所在行的 3×2 已选海克斯图标，自动纠正选卡误记与重复记录
+        if my_hid:
+            ally_side = str(raw.get("ally_side") or snap.get("ally_side") or "left")
+            my_row_idx = None
+            for r in (raw.get("allies") or snap.get("allies") or ()):
+                if isinstance(r, dict) and str(r.get("hero_id") or "") == my_hid:
+                    my_row_idx = int(r.get("slot", -1))
+                    break
+            if my_row_idx is not None and 0 <= my_row_idx < 5:
+                try:
+                    confirmed_rows = sb_mod.read_my_augments(
+                        img,
+                        ally_side=ally_side,
+                        my_row_idx=my_row_idx,
+                        offer_history=offer_history,
+                    )
+                    if confirmed_rows:
+                        self.reconcile_picked_augments(
+                            [str(x["augment_id"]) for x in confirmed_rows if x.get("augment_id")],
+                            source="tab_scoreboard",
+                        )
+                except Exception:
+                    log.debug("Tab 记分板海克斯双重巩固扫描跳过", exc_info=True)
         enemy_rows = snap.get("enemies") or []
         if any(isinstance(r, dict) and r.get("hero_id") for r in enemy_rows):
             self.set_enemies(
@@ -1786,6 +1812,58 @@ class Engine:
             self.update_live_stats(self.state.get("live_stats"))
         return res
 
+    def reconcile_picked_augments(self, confirmed_ids: list[str], *, source: str = "tab_scoreboard") -> bool:
+        """双重巩固校正：根据 Tab 记分板 3×2 海克斯图标实测结果校正本局已选海克斯，自动修复误记与重复记录。"""
+        clean: list[str] = []
+        for x in confirmed_ids or ():
+            sx = str(x or "").strip()
+            if sx and sx not in clean:
+                clean.append(sx)
+        if not clean:
+            return False
+        with self._lock:
+            cur = [str(x) for x in (self.state.get("picked_augments") or ()) if str(x).strip()]
+            history = list(self.state.get("offer_history") or ())
+            if cur == clean:
+                for h in history:
+                    if isinstance(h, dict) and h.get("picked") in clean:
+                        h["confirmed"] = True
+                return False
+            replaced = list(clean)
+            if len(cur) > len(clean):
+                # 保留尚未在 Tab 识别到的额外轮次记录（排除与 Tab 已确认卡属于同一轮候选池的误记卡）
+                confirmed_round_pools: set[str] = set()
+                for h in history:
+                    if not isinstance(h, dict):
+                        continue
+                    cands = {str(c) for c in (h.get("candidates") or ()) if c}
+                    if cands & set(clean):
+                        confirmed_round_pools |= cands
+                for old_id in cur:
+                    if old_id not in replaced and old_id not in confirmed_round_pools:
+                        replaced.append(old_id)
+            if replaced == cur:
+                return False
+            self.state["picked_augments"] = replaced
+            for h in history:
+                if not isinstance(h, dict):
+                    continue
+                cands = {str(c) for c in (h.get("candidates") or ()) if c}
+                matched = [cid for cid in replaced if cid in cands]
+                if matched:
+                    h["picked"] = matched[0]
+                    h["confirmed"] = True
+            self.state["offer_history"] = history
+            self._shop_memo = None
+            self._panel_cache = (None, None)
+            aug_map = getattr(self.store, "augments", None) or {}
+            before_names = [((aug_map.get(x) or {}).get("name") or x) for x in cur]
+            after_names = [((aug_map.get(x) or {}).get("name") or x) for x in replaced]
+            log.info("海克斯双重巩固校正（%s）：%s → %s", source, before_names, after_names)
+        if isinstance(self.state.get("live_stats"), dict):
+            self.update_live_stats(self.state.get("live_stats"))
+        return True
+
     def shop_recommendations(
         self,
         hero_id: str | None = None,
@@ -2589,7 +2667,7 @@ class Engine:
                               allies=[], enemies=None, scoreboard=None,
                               match_teammates=[],
                               inventory=empty_inventory_state(),
-                              shop=None, picked_augments=[], last_offer_slots=[], skipped_items=[],
+                              shop=None, picked_augments=[], last_offer_slots=[], offer_history=[], skipped_items=[],
                               shop_recommend_paused=False,
                               global_shield_encounter=False,
                               live_stats=None, stat_advice=None)
@@ -2597,7 +2675,7 @@ class Engine:
     def _live_reader(self) -> live_client.LiveClientReader:
         reader = getattr(self, "_live_client_reader", None)
         if reader is None:
-            reader = live_client.LiveClientReader(timeout_s=0.6, fail_backoff_s=2.5)
+            reader = live_client.LiveClientReader(timeout=0.6, fail_backoff_s=2.5)
             self._live_client_reader = reader
         return reader
 
@@ -2883,20 +2961,29 @@ class Engine:
                     if offer is not None:
                         misses = 0
                         last_hit = now
+                        self._unfreeze_offer_cursor()
                         if not visible:
                             self._save_offer_shot(rect)  # 趁浮窗还没画上去
                         visible = True
                         self._on_offer(offer)
                     elif visible:
                         misses += 1
+                        if misses == 1:
+                            # 首次读空（点击选卡后 <50ms）：立刻冻结关闭前最后一刻鼠标所在的卡片列，
+                            # 杜绝等 3 帧（~1.1s）关窗时鼠标早已移向商店导致误记右侧卡片（如 精怪魔法→歌利亚巨人）
+                            self._freeze_offer_cursor()
                         if misses >= 3:
                             visible = False
                             self._on_offer(None)
                 except Exception:
                     log.exception("三选一评估异常")
+            if visible and misses == 0:
+                cur_offer = self.state.get("offer")
+                if isinstance(cur_offer, dict):
+                    self._sample_offer_cursor(cur_offer.get("boxes"))
             if not visible and not getattr(self, "_scan_discarded", False):
                 self._aux_ingame_tick(rect)
-            self._stop.wait(0.1)
+            self._stop.wait(0.05 if (visible and misses == 0) else 0.1)
 
     def _scan_invalid_reason(self, context) -> str | None:
         """Win32 几何读取很轻；不用新截图/OCR 判断一张在途画面是否仍属于当前窗口。"""
@@ -3079,7 +3166,8 @@ class Engine:
         avg_w = sum(b[2] - b[0] for _, b in valid) / len(valid)
         avg_h = sum(b[3] - b[1] for _, b in valid) / len(valid)
         y_top = min(b[1] for _, b in valid) - avg_h * 3.8
-        y_bot = max(b[3] for _, b in valid) + avg_h * 7.8
+        # 下沿严格收紧到卡片正文底边，排除卡片正下方的「重随 C 按钮」，避免点重随误记该列
+        y_bot = max(b[3] for _, b in valid) + avg_h * 4.8
         if not (y_top <= cy <= y_bot):
             return None
         centers = [(idx, (b[0] + b[2]) / 2.0, b[0], b[2]) for idx, b in valid]
@@ -3094,6 +3182,8 @@ class Engine:
         return None
 
     def _sample_offer_cursor(self, boxes) -> int | None:
+        if getattr(self, "_offer_cursor_frozen", False):
+            return getattr(self, "_frozen_offer_cursor_col", None)
         try:
             pos = win.cursor_pos()
         except Exception:
@@ -3104,33 +3194,75 @@ class Engine:
             self._last_offer_cursor_at = time.monotonic()
         return col
 
+    def _freeze_offer_cursor(self) -> None:
+        if getattr(self, "_offer_cursor_frozen", False):
+            return
+        self._offer_cursor_frozen = True
+        self._frozen_offer_cursor_col = getattr(self, "_last_offer_cursor_col", None)
+        self._frozen_offer_cursor_at = float(getattr(self, "_last_offer_cursor_at", 0.0) or 0.0)
+
+    def _unfreeze_offer_cursor(self) -> None:
+        self._offer_cursor_frozen = False
+        self._frozen_offer_cursor_col = None
+        self._frozen_offer_cursor_at = 0.0
+
     def _record_offer_pick(self, prev: dict | None) -> str | None:
-        """三选一关闭时，根据关闭瞬间或最后 2 秒内鼠标所在卡片列自动记录玩家选中的海克斯。"""
+        """三选一关闭时，优先按「卡片消失前冻结的鼠标列」记录玩家选中的海克斯，并归档本轮候选池供 Tab 双重巩固。"""
         if not isinstance(prev, dict):
             return None
         prev_slots = [str(s) if s else "" for s in (prev.get("slots") or ())]
         non_empty = [s for s in prev_slots if s]
+        round_seen = list(getattr(self, "_current_offer_seen", ()) or ())
+        round_candidates = list(dict.fromkeys(non_empty + [str(x) for x in round_seen if x]))
+        self._current_offer_seen = []
         if non_empty:
             self.state["last_offer_slots"] = list(dict.fromkeys(non_empty))
-        col = self._sample_offer_cursor(prev.get("boxes"))
+
+        now = time.monotonic()
+        col: int | None = None
+        # 1. 最高优先：卡片首次消失瞬间冻结的鼠标列（避免等 3 帧 1.1s 后鼠标漂移到右侧商店/别的卡位）
+        if getattr(self, "_offer_cursor_frozen", False):
+            f_col = getattr(self, "_frozen_offer_cursor_col", None)
+            f_at = float(getattr(self, "_frozen_offer_cursor_at", 0.0) or 0.0)
+            if f_col is not None and (now - f_at) <= 4.0:
+                col = f_col
+        # 2. 次优先：卡片可见期间最后一次落入卡片正文区域的鼠标列
         if col is None:
             last_col = getattr(self, "_last_offer_cursor_col", None)
             last_at = float(getattr(self, "_last_offer_cursor_at", 0.0) or 0.0)
-            if last_col is not None and (time.monotonic() - last_at) <= 2.5:
+            if last_col is not None and (now - last_at) <= 3.5:
                 col = last_col
+        # 3. 仅当前两项都为空（如无历史采样或单测直接触发关闭）才读当前鼠标位置
+        if col is None:
+            self._unfreeze_offer_cursor()
+            col = self._sample_offer_cursor(prev.get("boxes"))
+
+        self._unfreeze_offer_cursor()
         self._last_offer_cursor_col = None
         self._last_offer_cursor_at = 0.0
-        if col is None or not (0 <= col < len(prev_slots)) or not prev_slots[col]:
-            return None
-        aid = prev_slots[col]
-        cur = [str(x) for x in (self.state.get("picked_augments") or ()) if x]
-        if aid not in cur:
-            cur.append(aid)
-            self.state["picked_augments"] = cur
-            aug_name = ((getattr(self.store, "augments", None) or {}).get(aid) or {}).get("name") or aid
-            log.info("已自动记录玩家选中的海克斯：%s（%s，列 %d）", aid, aug_name, col)
-            return aid
-        return None
+
+        picked_aid: str | None = None
+        if col is not None and 0 <= col < len(prev_slots) and prev_slots[col]:
+            picked_aid = prev_slots[col]
+            cur = [str(x) for x in (self.state.get("picked_augments") or ()) if x]
+            if picked_aid not in cur:
+                cur.append(picked_aid)
+                self.state["picked_augments"] = cur
+                aug_name = ((getattr(self.store, "augments", None) or {}).get(picked_aid) or {}).get("name") or picked_aid
+                log.info("已自动记录玩家选中的海克斯：%s（%s，列 %d）", picked_aid, aug_name, col)
+            else:
+                picked_aid = None
+
+        if round_candidates:
+            hist = list(self.state.get("offer_history") or ())
+            hist.append({
+                "candidates": round_candidates,
+                "final_slots": non_empty,
+                "picked": picked_aid or (prev_slots[col] if col is not None and 0 <= col < len(prev_slots) else None),
+                "confirmed": False,
+            })
+            self.state["offer_history"] = hist[-8:]
+        return picked_aid
 
     def _on_offer(self, offer) -> None:
         context = (offer.trace or {}).get("context") if offer is not None else None
@@ -3155,6 +3287,11 @@ class Engine:
             else:
                 self._sample_offer_cursor(offer.boxes)
                 slots = list(offer.slots)
+                seen_buf = list(getattr(self, "_current_offer_seen", ()) or ())
+                for s_id in slots:
+                    if s_id and str(s_id) not in seen_buf:
+                        seen_buf.append(str(s_id))
+                self._current_offer_seen = seen_buf
                 if prev and prev.get("corrected") and len(prev["slots"]) == len(slots):
                     slots = [s or p for s, p in zip(slots, prev["slots"])]
                 if prev and prev["slots"] == slots:

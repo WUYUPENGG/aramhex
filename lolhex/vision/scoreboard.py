@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -42,6 +45,8 @@ class ScoreboardLayout:
     enemy_items: tuple[tuple[tuple[float, float, float, float], ...], ...]
     left_score_box: tuple[float, float, float, float] = _r(895.0, 250.0, 950.0, 285.0)
     right_score_box: tuple[float, float, float, float] = _r(970.0, 250.0, 1025.0, 285.0)
+    left_augments: tuple[tuple[tuple[float, float, float, float], ...], ...] = ()
+    right_augments: tuple[tuple[tuple[float, float, float, float], ...], ...] = ()
 
 
 def default_layout() -> ScoreboardLayout:
@@ -69,6 +74,28 @@ def default_layout() -> ScoreboardLayout:
         )
         for yc in row_ys
     )
+    # 每行左右外翼的 3×2 = 6 格已选海克斯图标（实机 4K 计分板精确测量校准到 1920×1080 基准）
+    # 左侧第 0 行首格 x0=286.5, y0=318.0，列步长 28.8，行步长 32.5，格尺寸 27.0×28.5
+    left_augs = []
+    right_augs = []
+    for row_idx in range(5):
+        base_y = 318.0 + row_idx * 76.0
+        l_row = []
+        r_row = []
+        for sub_r in range(2):
+            y0 = base_y + sub_r * 32.5
+            y1 = y0 + 28.5
+            for col_c in range(3):
+                lx0 = 286.5 + col_c * 28.8
+                lx1 = lx0 + 27.0
+                l_row.append(_r(lx0, y0, lx1, y1))
+                # 右翼镜像排布（从左向右 3 列）
+                rx0 = (REF_W - (286.5 + 2 * 28.8 + 27.0)) + col_c * 28.8
+                rx1 = rx0 + 27.0
+                r_row.append(_r(rx0, y0, rx1, y1))
+        left_augs.append(tuple(l_row))
+        right_augs.append(tuple(r_row))
+
     return ScoreboardLayout(
         header_box=header,
         ally_portraits=ally_p,
@@ -77,10 +104,176 @@ def default_layout() -> ScoreboardLayout:
         enemy_kda=enemy_k,
         ally_items=ally_i,
         enemy_items=enemy_i,
+        left_augments=tuple(left_augs),
+        right_augments=tuple(right_augs),
     )
 
 
 DEFAULT_LAYOUT = default_layout()
+
+_AUG_ICON_FILE = Path(__file__).resolve().parent.parent / "data" / "augment_icons.json"
+_AUG_BANK_SINGLETON: "AugmentIconBank | None" = None
+
+
+def _augment_feature(bgr) -> np.ndarray | None:
+    """将海克斯图标（单色白/金/紫剪影）转为 26×26 居中零均值单位灰度向量，对稀有度染色不变。"""
+    if bgr is None or getattr(bgr, "size", 0) == 0:
+        return None
+    if bgr.ndim == 3 and bgr.shape[2] == 4:
+        alpha = bgr[:, :, 3:4].astype(np.float32) / 255.0
+        bg = np.array([28.0, 18.0, 10.0], dtype=np.float32)
+        comp = (bgr[:, :, :3].astype(np.float32) * alpha + bg * (1.0 - alpha)).astype(np.uint8)
+        gray = cv2.cvtColor(comp, cv2.COLOR_BGR2GRAY)
+    elif bgr.ndim == 3:
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = bgr
+    small = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    center = small[3:29, 3:29]
+    center = center - float(center.mean())
+    norm = float(np.linalg.norm(center))
+    if norm < 1e-5:
+        return None
+    return (center / norm).ravel()
+
+
+class AugmentIconBank:
+    """离线海克斯图标向量库（lolhex/data/augment_icons.json），用于 Tab 记分板 3×2 已选海克斯双重巩固校验。"""
+
+    def __init__(self, vectors: dict[str, np.ndarray]):
+        self._ids: list[str] = list(vectors.keys())
+        self._id_to_idx: dict[str, int] = {aid: i for i, aid in enumerate(self._ids)}
+        self._mat: np.ndarray = (
+            np.stack([vectors[aid] for aid in self._ids], axis=0).astype(np.float32)
+            if self._ids
+            else np.zeros((0, 26 * 26), dtype=np.float32)
+        )
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    @classmethod
+    def load_bundled(cls, path: Path = _AUG_ICON_FILE) -> "AugmentIconBank":
+        global _AUG_BANK_SINGLETON
+        if path == _AUG_ICON_FILE and _AUG_BANK_SINGLETON is not None:
+            return _AUG_BANK_SINGLETON
+        vectors: dict[str, np.ndarray] = {}
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            icons = raw.get("icons") if isinstance(raw, dict) and isinstance(raw.get("icons"), dict) else raw
+            if isinstance(icons, dict):
+                for aid, b64 in icons.items():
+                    if not isinstance(b64, str) or not b64:
+                        continue
+                    arr = np.frombuffer(base64.b64decode(b64), np.uint8)
+                    ic = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+                    fv = _augment_feature(ic)
+                    if fv is not None:
+                        vectors[str(aid)] = fv
+        except Exception as e:
+            log.debug("加载离线海克斯图标库失败：%s", e)
+        bank = cls(vectors)
+        if path == _AUG_ICON_FILE:
+            _AUG_BANK_SINGLETON = bank
+        return bank
+
+    @staticmethod
+    def is_empty_slot(crop) -> bool:
+        if crop is None or getattr(crop, "size", 0) == 0 or min(crop.shape[:2]) < 8:
+            return True
+        # 裁掉 2px 边框后检测是否为暗黑空格子（实测空格 std≈7.8, max≈22；有图标 std≈50–60）
+        inner = crop[2:-2, 2:-2] if min(crop.shape[:2]) >= 12 else crop
+        gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY) if inner.ndim == 3 else inner
+        return float(gray.std()) < 16.0 or int(gray.max()) < 42
+
+    def classify_slot(
+        self,
+        crop,
+        *,
+        candidates: list[str] | set[str] | tuple[str, ...] | None = None,
+    ) -> tuple[str | None, float, str]:
+        """识别单个记分板海克斯图标槽位；优先在本局出现过的候选池内精匹配，杜绝同图族歧义。"""
+        if not len(self) or self.is_empty_slot(crop):
+            return None, 0.0, "empty"
+        inner = crop[2:-2, 2:-2] if min(crop.shape[:2]) >= 12 else crop
+        fv = _augment_feature(inner)
+        if fv is None:
+            return None, 0.0, "empty"
+
+        # 1. 优先在本局真实出现过的候选海克斯里比对（如 3 选 1 候选池内图标差异极大，近乎 100% 精准）
+        if candidates:
+            cand_idxs = [self._id_to_idx[str(c)] for c in candidates if str(c) in self._id_to_idx]
+            if cand_idxs:
+                c_scores = self._mat[cand_idxs] @ fv
+                order = np.argsort(-c_scores)
+                best_i = int(order[0])
+                best_sc = float(c_scores[best_i])
+                second_sc = float(c_scores[int(order[1])]) if len(order) > 1 else -1.0
+                if best_sc >= 0.52 and (len(order) == 1 or (best_sc - second_sc) >= 0.04 or best_sc >= 0.68):
+                    return self._ids[cand_idxs[best_i]], round(best_sc, 3), "candidate"
+
+        # 2. 兜底全库 246 枚图标匹配（适合中途启动助手、未见过三选一历史）
+        scores = self._mat @ fv
+        order = np.argsort(-scores)
+        best_i = int(order[0])
+        best_sc = float(scores[best_i])
+        second_sc = float(scores[int(order[1])]) if len(order) > 1 else -1.0
+        if best_sc >= 0.72 and (best_sc - second_sc) >= 0.035:
+            return self._ids[best_i], round(best_sc, 3), "full_bank"
+        return None, round(best_sc, 3), "uncertain"
+
+
+def read_my_augments(
+    img,
+    *,
+    ally_side: str,
+    my_row_idx: int,
+    aug_bank: AugmentIconBank | None = None,
+    offer_history: list[dict] | None = None,
+    layout: ScoreboardLayout = DEFAULT_LAYOUT,
+) -> list[dict]:
+    """扫描 Tab 记分板上玩家所在行的 3×2 已选海克斯图标，用于选后双重巩固校验。"""
+    if img is None or getattr(img, "size", 0) == 0:
+        return []
+    aug_rows = layout.right_augments if ally_side == "right" else layout.left_augments
+    if not (0 <= my_row_idx < len(aug_rows)):
+        return []
+    bank = aug_bank if aug_bank is not None else AugmentIconBank.load_bundled()
+    if not len(bank):
+        return []
+
+    history = [h for h in (offer_history or ()) if isinstance(h, dict)]
+    all_candidates: list[str] = []
+    for h in history:
+        for cid in (h.get("candidates") or ()):
+            scid = str(cid)
+            if scid and scid not in all_candidates:
+                all_candidates.append(scid)
+
+    results: list[dict] = []
+    seen_ids: set[str] = set()
+    for slot_idx, box in enumerate(aug_rows[my_row_idx]):
+        crop = _crop(img, box)
+        if bank.is_empty_slot(crop):
+            continue
+        # 第 k 格优先对应该局第 k 轮三选一的候选池；若未命中再放宽到本局全部见过的候选池
+        round_cands = [str(c) for c in (history[slot_idx].get("candidates") or ()) if c] if slot_idx < len(history) else []
+        aid, score, via = (None, 0.0, "empty")
+        if round_cands:
+            aid, score, via = bank.classify_slot(crop, candidates=round_cands)
+            if aid:
+                via = "round_candidate"
+        if not aid and all_candidates:
+            rem_cands = [c for c in all_candidates if c not in seen_ids]
+            aid, score, via = bank.classify_slot(crop, candidates=rem_cands or all_candidates)
+            if aid:
+                via = "match_candidate"
+        if not aid:
+            aid, score, via = bank.classify_slot(crop, candidates=None)
+        if aid and aid not in seen_ids:
+            seen_ids.add(aid)
+            results.append({"slot": slot_idx, "augment_id": aid, "score": score, "via": via})
+    return results
 
 
 def _crop(img, box: tuple[float, float, float, float]):

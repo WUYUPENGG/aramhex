@@ -432,23 +432,51 @@ class BadgeLayer(_Layer):
                 lines.append(str(r["reroll_alt_hint"]))
             if r.get("crit_warning"):
                 lines.append(str(r["crit_warning"]))
+            # 基准目标宽：严格对齐卡片标题框宽（不横向撑出三选一卡片外，把版本说明折行向上展开到卡片上半空白区）
+            base_w = max(170.0, x1 - x0, fm_big.horizontalAdvance(label) + 20)
             pc = r.get("patch_change")
             if isinstance(pc, dict) and pc.get("badge"):
                 icon = {"nerf": "⚠", "buff": "▲", "new": "✦"}.get(str(pc.get("direction") or ""), "◆")
                 short_txt = str(pc.get("short") or "").strip()
-                # 局内三选一卡片宽度受限，单行摘要收紧到 18 字以内避免把标注框撑过卡片边界
-                if len(short_txt) > 18:
-                    short_txt = short_txt[:17] + "…"
                 lag_tag = " · 数据延迟" if pc.get("stats_lag") else ""
                 if pc.get("direction") == "new":
                     lines.append(f"{icon} {pc['badge']}海克斯{lag_tag}")
-                elif short_txt:
-                    lines.append(f"{icon} {pc['badge']}：{short_txt}{lag_tag}")
                 else:
-                    lines.append(f"{icon} {pc['badge']}{lag_tag}")
-            # 标题框只是标题文字那么宽（还没校准时）：字长的（尊我为王那句）按字撑开，不让底框比字窄
-            w = max(170.0, x1 - x0, fm_big.horizontalAdvance(label) + 20,
-                    max((fm_small.horizontalAdvance(ln) for ln in lines), default=0) + 16)
+                    head_ln = f"{icon} {pc['badge']}{lag_tag}"
+                    if short_txt:
+                        one_line = f"{icon} {pc['badge']}：{short_txt}{lag_tag}"
+                        if fm_small.horizontalAdvance(one_line) <= base_w - 16:
+                            lines.append(one_line)
+                        else:
+                            lines.append(head_ln)
+                            # 按像素宽度自动折行（最多 2 行，充分利用卡片上半空白区域且绝不横向撑爆）
+                            avail = max(140.0, base_w - 16)
+                            rem = short_txt
+                            wrapped: list[str] = []
+                            while rem and len(wrapped) < 2:
+                                if fm_small.horizontalAdvance(rem) <= avail:
+                                    wrapped.append(rem)
+                                    rem = ""
+                                    break
+                                cut = len(rem)
+                                while cut > 4 and fm_small.horizontalAdvance(rem[:cut]) > avail:
+                                    cut -= 1
+                                if len(wrapped) == 1:
+                                    # 第 2 行仍放不下时末尾带省略号
+                                    while cut > 4 and fm_small.horizontalAdvance(rem[:cut] + "…") > avail:
+                                        cut -= 1
+                                    wrapped.append(rem[:cut] + "…")
+                                    rem = ""
+                                else:
+                                    wrapped.append(rem[:cut])
+                                    rem = rem[cut:].lstrip()
+                            for wln in wrapped:
+                                lines.append(f"↳ {wln}")
+                    else:
+                        lines.append(head_ln)
+            # 标题框只是标题文字那么宽（还没校准时）：普通行按字撑开，但版本说明折行行绝不把框横向撑宽
+            w = max(base_w,
+                    max((fm_small.horizontalAdvance(ln[2:] if ln.startswith("↳ ") else ln) for ln in lines), default=0) + 16)
             h = 30 + 18 * len(lines)
             yc = ((box[1] + box[3]) / 2 - oy) / unit
             items.append((r, label, color, lines, cx, w, h, y0, yc))
@@ -500,21 +528,29 @@ class BadgeLayer(_Layer):
             p.setPen(color)
             p.drawText(QRect(rect.x() + tx_shift, rect.y() + 4, rect.width() - tx_shift, 24), Qt.AlignHCenter, label)
             p.setFont(f_small)
+            last_patch_pen = QColor(225, 228, 235)
             for k, ln in enumerate(lines):
                 if ln.startswith("⚠ "):
-                    p.setPen(QColor(252, 165, 165))
+                    last_patch_pen = QColor(252, 165, 165)
+                    p.setPen(last_patch_pen)
                 elif ln.startswith("▲ "):
-                    p.setPen(QColor(134, 239, 172))
+                    last_patch_pen = QColor(134, 239, 172)
+                    p.setPen(last_patch_pen)
                 elif ln.startswith("✦ "):
-                    p.setPen(QColor(216, 180, 254))
+                    last_patch_pen = QColor(216, 180, 254)
+                    p.setPen(last_patch_pen)
                 elif ln.startswith("◆ "):
-                    p.setPen(QColor(253, 224, 71))
+                    last_patch_pen = QColor(253, 224, 71)
+                    p.setPen(last_patch_pen)
+                elif ln.startswith("↳ "):
+                    p.setPen(last_patch_pen)
                 else:
                     p.setPen(QColor(225, 228, 235))
+                draw_ln = ln[2:] if ln.startswith("↳ ") else ln
                 p.drawText(
                     QRect(rect.x() + 4 + tx_shift, rect.y() + 28 + 18 * k, rect.width() - 8 - tx_shift, 18),
                     Qt.AlignHCenter,
-                    ln,
+                    draw_ln,
                 )
             hint = r.get("item_hint")
             if hint:
