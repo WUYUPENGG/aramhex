@@ -139,7 +139,7 @@ class MainWindow(QMainWindow):
         self._hint_shown = False
         self._compact = False
         self.setObjectName("main")  # 样式表（theme.py）只认它里面的控件，不影响浮窗
-        self.setWindowTitle(f"海斗帮手 v{__version__}")
+        self.setWindowTitle(f"好哥们布隆 v{__version__}")
         self.setWindowIcon(app_icon())
         self.resize(980, 780)
         self.setMinimumSize(360, 260)
@@ -710,7 +710,7 @@ class MainWindow(QMainWindow):
         """同步标题、顶部快捷切换按钮和富文本说明到当前生效主题（深色/浅色）。"""
         if hasattr(self, "_title_label"):
             self._title_label.setText(
-                f"<b style='font-size:13.5px'>海斗帮手</b><br>"
+                f"<b style='font-size:13.5px'>好哥们布隆</b><br>"
                 f"<span style='font-size:11.5px;color:{theme.MUTED}'>v{__version__}</span>"
             )
         if hasattr(self, "btn_theme"):
@@ -890,7 +890,7 @@ class MainWindow(QMainWindow):
     def _toast(self, text: str) -> None:
         tray = getattr(self, "tray", None)
         if tray:
-            tray.showMessage("海斗帮手", text, app_icon(), 6000)
+            tray.showMessage("好哥们布隆", text, app_icon(), 6000)
 
     def start_onboarding_tour(self, *, defer_if_busy: bool = False) -> None:
         """启动 6 步交互式新手引导；若正在对局中且允许推迟，则等回到游戏外再自动弹出。"""
@@ -1774,7 +1774,7 @@ class MainWindow(QMainWindow):
             self._hint_shown = True
             tray = getattr(self, "tray", None)
             if tray:
-                tray.showMessage("海斗帮手", "海斗帮手仍在后台运行，右下角托盘图标可以重新打开或退出。",
+                tray.showMessage("好哥们布隆", "好哥们布隆仍在后台运行，右下角托盘图标可以重新打开或退出。",
                                  app_icon(), 4000)
 
 
@@ -1782,7 +1782,7 @@ class Tray(QSystemTrayIcon):
     def __init__(self, engine, window: MainWindow, overlay):
         super().__init__(app_icon())
         self.engine, self.window, self.overlay = engine, window, overlay
-        self.setToolTip(f"海斗帮手 v{__version__}")
+        self.setToolTip(f"好哥们布隆 v{__version__}")
         m = QMenu()
         m.setObjectName("tray")
         m.addAction("打开主界面", window.show_and_raise)
@@ -1821,7 +1821,7 @@ class Tray(QSystemTrayIcon):
     def _tooltip(self):
         s = self.engine.snapshot()
         h = s.get("hero")
-        self.setToolTip(f"海斗帮手 v{__version__}\n" + PHASE_CN.get(s.get("phase"), "") +
+        self.setToolTip(f"好哥们布隆 v{__version__}\n" + PHASE_CN.get(s.get("phase"), "") +
                         (f"\n英雄：{h['name']}" if h else ""))
 
     def quit(self):

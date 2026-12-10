@@ -728,7 +728,7 @@ class Engine:
             reason = getattr(lcu_readonly, "last_discover_reason", lambda: "")()
             if not has_lf and reason == "need_admin":
                 st_msg = "need_admin"
-                hint = "检测到 LeagueClientUx.exe 以管理员权限运行，请右键「以管理员身份运行」海斗帮手"
+                hint = "检测到 LeagueClientUx.exe 以管理员权限运行，请右键「以管理员身份运行」好哥们布隆"
             elif not has_lf:
                 st_msg = "no_lockfile"
                 hint = "未找到有效 lockfile/LCU 进程，可在设置指定客户端目录"

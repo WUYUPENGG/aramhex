@@ -67,7 +67,7 @@ def about_html() -> str:
     for c in cloud.community():  # 云控：QQ 群、B 站、赞助……
         label = escape(c["name"] + (" " + c["text"] if c.get("text") else ""))
         links.append(f"<a style='{style}' href='{escape(c['url'])}'>{label}</a>" if c.get("url") else label)
-    return (f"<b>海斗帮手</b> {__version__}{'（便携版）' if is_portable() else ''}<br>" + " · ".join(links))
+    return (f"<b>好哥们布隆</b> {__version__}{'（便携版）' if is_portable() else ''}<br>" + " · ".join(links))
 
 
 class RankWorker(QThread):

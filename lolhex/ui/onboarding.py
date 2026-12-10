@@ -38,7 +38,7 @@ class TourStep:
 TOUR_STEPS: tuple[TourStep, ...] = (
     TourStep(
         key="window_mode",
-        title="欢迎使用海斗帮手 · 第一步先确认窗口模式",
+        title="欢迎使用好哥们布隆 · 第一步先确认窗口模式",
         where="《英雄联盟》游戏内设置 → 视频 → 窗口模式",
         body_html=(
             "开始前请务必将游戏设为 <b>无边框</b> 或 <b>窗口</b> 模式："
@@ -142,7 +142,7 @@ class OnboardingTourDialog(QDialog):
         self._emitted = False
 
         self.setObjectName("onboardingTour")
-        self.setWindowTitle("海斗帮手 · 新手使用教程")
+        self.setWindowTitle("好哥们布隆 · 新手使用教程")
         self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         self.setModal(False)
         self.setMinimumWidth(460)

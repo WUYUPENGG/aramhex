@@ -43,10 +43,11 @@ _STOP_SUBSECTIONS = {
 _HERO_SUBHEADERS = {"英雄", "英雄调整", "英雄平衡性调整", "英雄平衡"}
 _AUG_SUBHEADERS = {"强化符文", "海克斯强化", "海克斯强化符文", "强化符文调整"}
 
-# 数值越小代表越强（削减冷却/承伤/消耗 = 增强）
+# 数值越小代表越强（削减冷却/承伤/消耗/升级所需层数 = 增强）
 _LOWER_IS_BETTER_KWS = (
     "承受伤害", "所受伤害", "受到伤害", "冷却时间", "冷却", "充能时间",
     "法力消耗", "能量消耗", "生命值消耗", "间隔", "延迟", "复活时间",
+    "每级", "所需", "需要", "要求", "阈值",
 )
 # 数值越大代表越强
 _HIGHER_IS_BETTER_KWS = (
@@ -158,21 +159,21 @@ def classify_direction(lines: list[str], *, is_new: bool = False) -> str:
     return "adjust"
 
 
-def _compact_line(line: str, max_len: int = 44) -> str:
+def _compact_line(line: str, max_len: int = 38) -> str:
     s = re.sub(r"\s*([⇒→])\s*", "⇒", str(line or "").strip())
     s = re.sub(r"\s*-\s*", "-", s)
     s = re.sub(r"\s*：\s*", " ", s)
     s = re.sub(r"\s+", " ", s)
     if len(s) <= max_len:
         return s
-    # 尽量保留 ⇒ 两侧的核心数值，避免只截到箭头前
+    # 尽量保留 ⇒ 两侧的核心数值，并清理括号/加号残片（如 "120-140 (+70%..." → "120-140"）
     parts = _ARROW_RE.split(s, maxsplit=1)
     if len(parts) == 2:
         left, right = parts[0].strip(), parts[1].strip()
-        left_short = left.split("+", 1)[0].strip()
-        right_short = right.split("+", 1)[0].strip()
+        left_short = re.split(r"\s*(?:\(|（|\+|到\s*\d)", left, maxsplit=1)[0].strip(" ,，(（")
+        right_short = re.split(r"\s*(?:\(|（|\+|到\s*\d)", right, maxsplit=1)[0].strip(" ,，(（")
         cand = f"{left_short}⇒{right_short}"
-        if len(cand) <= max_len:
+        if left_short and right_short and len(cand) <= max_len:
             return cand
     return s[: max_len - 1] + "…"
 
@@ -180,11 +181,17 @@ def _compact_line(line: str, max_len: int = 44) -> str:
 def _summarize_lines(lines: list[str], *, is_new: bool = False) -> str:
     if is_new:
         first = lines[0] if lines else "本版本新增强化符文"
-        return _compact_line(first, max_len=36)
+        return _compact_line(first, max_len=32)
     arrow_lines = [ln for ln in lines if _ARROW_RE.search(ln)]
-    picks = arrow_lines[:2] if arrow_lines else lines[:1]
-    limit = 44 if len(picks) == 1 else 26
-    return " · ".join(_compact_line(x, max_len=limit) for x in picks) if picks else "数值调整"
+    if arrow_lines:
+        # 优先挑数值对比最清晰精炼的条款（避免长句描述把摘要撑爆）
+        compacted = [_compact_line(x, max_len=32) for x in arrow_lines]
+        compacted.sort(key=lambda s: (1 if "…" in s else 0, len(s)))
+        best = compacted[:2]
+        if len(best) == 2 and len(best[0]) + len(best[1]) + 3 <= 38:
+            return f"{best[0]} · {best[1]}"
+        return best[0]
+    return _compact_line(lines[0], max_len=32) if lines else "数值调整"
 
 
 def _build_hero_index(heroes: dict[str, dict]) -> dict[str, str]:
@@ -215,17 +222,48 @@ def _build_augment_index(augments: dict[str, dict]) -> dict[str, str]:
     return idx
 
 
-def _match_augment(raw_name: str, aug_idx: dict[str, str]) -> str | None:
+def _match_augment(raw_name: str, aug_idx: dict[str, str], *, exact_only: bool = False) -> str | None:
     nk = _norm_key(raw_name)
     if not nk:
         return None
     if nk in aug_idx:
         return aug_idx[nk]
+    if exact_only:
+        return None
     # 兼容官网把标点或空格写法略改（如「鼓声暴起 低音轰鸣」vs「鼓声暴起，低音轰鸣」）
     for k, aid in aug_idx.items():
         if len(k) >= 2 and (k == nk or (len(nk) >= 4 and (nk in k or k in nk))):
             return aid
     return None
+
+
+def _extract_intro_hints(intro_lines: list[str], aug_idx: dict[str, str]) -> dict[str, str]:
+    """从「海克斯大乱斗」导语（关于削弱 / 关于增强）提取官方定性方向作为兜底校验。"""
+    hints: dict[str, str] = {}
+    for ln in intro_lines:
+        para_dir = None
+        if ln.startswith("关于削弱") or ("削弱" in ln[:8] and "增强" not in ln[:12]):
+            para_dir = "nerf"
+        elif ln.startswith("关于增强") or ("增强" in ln[:8] and "削弱" not in ln[:12]):
+            para_dir = "buff"
+        for m in re.finditer(r"【([^】]{2,24})】", ln):
+            aid = _match_augment(m.group(1), aug_idx, exact_only=True)
+            if not aid:
+                continue
+            # 仅取所在单句（以句号/感叹号为界），避免下一句的「全面更新」串到前一句符文上
+            sent_start = max(ln.rfind("。", 0, m.start()), ln.rfind("！", 0, m.start()), ln.rfind("!", 0, m.start())) + 1
+            sent_ends = [pos for pos in (ln.find("。", m.end()), ln.find("！", m.end()), ln.find("!", m.end())) if pos != -1]
+            sent_end = min(sent_ends) if sent_ends else len(ln)
+            ctx = ln[sent_start:sent_end]
+            if any(k in ctx for k in ("全面更新", "调整了", "重做")):
+                hints[aid] = "adjust"
+            elif any(k in ctx for k in ("削弱", "回调")):
+                hints[aid] = "nerf"
+            elif any(k in ctx for k in ("增强", "提升")):
+                hints[aid] = "buff"
+            elif para_dir:
+                hints[aid] = para_dir
+    return hints
 
 
 def parse_aram_hex_patch_notes(
@@ -263,6 +301,8 @@ def parse_aram_hex_patch_notes(
 
     hero_entries: dict[str, dict[str, Any]] = {}
     aug_entries: dict[str, dict[str, Any]] = {}
+    intro_lines: list[str] = []
+    intro_hints: dict[str, str] = {}
 
     sub = None  # "hero" | "augment" | None
     cur_kind: str | None = None
@@ -280,6 +320,10 @@ def parse_aram_hex_patch_notes(
             cur_lines = []
             return
         direction = classify_direction(cur_lines, is_new=cur_is_new)
+        if cur_kind == "augment" and not cur_is_new and cur_id in intro_hints:
+            # 若官方导语明确指明了方向（如削弱/调整）而数值解析呈模糊或冲突，优先采信官方定性
+            if direction == "adjust" or intro_hints[cur_id] == "adjust":
+                direction = intro_hints[cur_id]
         dir_cn = DIRECTION_CN.get(direction, "调整")
         badge = f"{patch} {dir_cn}".strip() if patch else dir_cn
         entry = {
@@ -305,10 +349,14 @@ def parse_aram_hex_patch_notes(
         # 碰到非英雄/非符文子节即停止（如「赛季之星」「系统」「BUG修复」等）
         if ln in _HERO_SUBHEADERS:
             _flush()
+            if intro_lines and not intro_hints:
+                intro_hints = _extract_intro_hints(intro_lines, aug_idx)
             sub = "hero"
             continue
         if ln in _AUG_SUBHEADERS:
             _flush()
+            if intro_lines and not intro_hints:
+                intro_hints = _extract_intro_hints(intro_lines, aug_idx)
             sub = "augment"
             continue
         if ln in _STOP_SUBSECTIONS:
@@ -319,6 +367,7 @@ def parse_aram_hex_patch_notes(
             sub = None
             continue
         if sub is None:
+            intro_lines.append(ln)
             continue
 
         if sub == "hero":
@@ -338,15 +387,17 @@ def parse_aram_hex_patch_notes(
                     cur_lines.append(ln)
 
         elif sub == "augment":
-            # 强化符文标题行：可能带「新增 」前缀，不含箭头与冒号（排除「冷却时间：90秒 ⇒ 50秒」）
-            if not _ARROW_RE.search(ln) and "：" not in ln and ":" not in ln and len(ln) <= 28:
+            # 强化符文标题行：支持本身含冒号的符文名（如「升级：焚天」「任务：钢化你心」），
+            # 以及「新增 <符文名>」前缀；但排除「新增 效果：...」等说明行与带箭头的数值行。
+            if not _ARROW_RE.search(ln) and len(ln) <= 28:
+                has_colon = ("：" in ln or ":" in ln)
                 is_new = False
                 cand = ln
-                if cand.startswith("新增"):
+                if cand.startswith("新增") and not cand.startswith(("新增效果", "新增 效果")):
                     is_new = True
                     cand = cand[2:].strip(" ：:　")
-                aid = _match_augment(cand, aug_idx)
-                if aid or is_new:
+                aid = _match_augment(cand, aug_idx, exact_only=has_colon)
+                if aid or (is_new and not has_colon):
                     _flush()
                     cur_kind = "augment"
                     cur_id = aid or f"name:{_norm_key(cand)}"
